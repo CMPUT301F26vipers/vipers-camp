@@ -6,13 +6,16 @@
 package com.example.vipers.data
 
 import com.example.vipers.data.fake.FakeCampsiteRepository
+import com.example.vipers.data.fake.FakeImageRepository
 import com.example.vipers.data.fake.FakeLotteryRepository
+import com.example.vipers.data.fake.FakePhotoReader
 import com.example.vipers.data.fake.FakeNotificationRepository
 import com.example.vipers.data.fake.FakeProfileRepository
 import com.example.vipers.data.fake.FakeReservationRepository
 import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
+import com.example.vipers.domain.model.ImageAsset
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.domain.model.Notification
@@ -30,6 +33,7 @@ import com.example.vipers.domain.repository.ReserveResult
 import com.example.vipers.domain.repository.UpdateLotteryResult
 import com.example.vipers.domain.service.NotificationService
 import com.example.vipers.ui.lottery.LotteryDrawer
+import java.io.IOException
 import java.util.Random
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -214,6 +218,144 @@ class FakeRepositoryTest {
         )
         assertEquals(3, allProfiles.size)
         assertEquals("Alice Updated", allProfiles.first { it.id == "user-1" }.name)
+    }
+
+    @Test
+    fun deleteProfile_deletesItAndItsPhoto() = runBlocking {
+        val images = FakeImageRepository()
+        val repo = FakeProfileRepository(
+            listOf(UserProfile(id = "user-1", name = "Sam", imageId = "photo-1")), images,
+        )
+
+        repo.deleteProfile("user-1", "photo-1")
+
+        assertNull(repo.getProfile("user-1"))
+        assertEquals("Deleted user", repo.getDisplayName("user-1"))
+        assertEquals(listOf("photo-1"), images.deletedIds)
+    }
+
+    @Test
+    fun removeCampsite_hidesItButKeepsItSaved() = runBlocking {
+        val repo = FakeCampsiteRepository(listOf(Campsite(id = "c1", ownerId = "sam")))
+
+        repo.removeCampsite("c1")
+        repo.removeCampsite("missing") // does nothing
+
+        assertTrue(repo.getCampsite("c1")!!.removed)
+        assertTrue(repo.getCampsitesByOwner("sam").isEmpty())
+        assertTrue(repo.getAllCampsites().isEmpty())
+    }
+
+    @Test
+    fun removeLottery_marksItRemovedSoItIsntListedOrDrawn() = runBlocking {
+        val repo = FakeLotteryRepository(listOf(Lottery(id = "l1", campsiteIds = listOf("c1"))))
+
+        repo.removeLottery("l1")
+        repo.removeLottery("missing") // does nothing
+
+        assertTrue(repo.getLottery("l1")!!.removed)
+        assertTrue(repo.getLotteriesForCampsite("c1").isEmpty())
+        assertTrue(repo.getLotteriesToDraw(Long.MAX_VALUE).isEmpty())
+    }
+
+    @Test
+    fun removeEntry_marksItRemovedAndTakesAWaitingEntrantOffTheList() = runBlocking {
+        val repo = FakeLotteryRepository(
+            initialLotteries = listOf(Lottery(id = "l1", waitingUserIds = listOf("sam", "kim"))),
+            initialEntries = listOf(
+                LotteryEntry(
+                    id = LotteryEntry.idFor("l1", "sam"), lotteryId = "l1", userId = "sam",
+                ),
+                LotteryEntry(
+                    id = LotteryEntry.idFor("l2", "sam"), lotteryId = "l2", userId = "sam",
+                    status = EntryStatus.LOST,
+                ),
+            ),
+        )
+
+        assertEquals(2, repo.getEntriesForUser("sam").size)
+        assertTrue(repo.removeEntry("l1", "sam"))
+        assertTrue(repo.removeEntry("l2", "sam"))
+
+        assertEquals(EntryStatus.REMOVED, repo.getEntry("l1", "sam")?.status)
+        assertEquals(EntryStatus.REMOVED, repo.getEntry("l2", "sam")?.status)
+        val lottery = repo.getLottery("l1")!!
+        assertEquals(listOf("kim"), lottery.waitingUserIds)
+        assertEquals(1, lottery.entriesVersion)
+        // already removed, or not there
+        assertFalse(repo.removeEntry("l1", "sam"))
+        assertFalse(repo.removeEntry("l1", "nobody"))
+    }
+
+    @Test
+    fun setNotificationsEnabled_changesOnlyThatField() = runBlocking {
+        val sam = UserProfile(id = "user-1", name = "Sam", imageId = "photo-1")
+        val repo = FakeProfileRepository(listOf(sam))
+
+        repo.setNotificationsEnabled("user-1", false)
+
+        assertEquals(sam.copy(notificationsEnabled = false), repo.getProfile("user-1"))
+    }
+
+    private val samsPhoto = ImageAsset.fromJpeg(
+        FakePhotoReader.SAMPLE_JPEG, "user-1", ImageAsset.OWNER_PROFILE, "user-1", "Sam", 0,
+    )
+
+    @Test
+    fun setPhoto_savesTheImageChangesOnlyThePhotoAndDeletesTheOldImage() = runBlocking {
+        val images = FakeImageRepository()
+        val sam = UserProfile(id = "user-1", name = "Sam", imageId = "old-photo")
+        val repo = FakeProfileRepository(listOf(sam), images)
+
+        val newId = repo.setPhoto("user-1", samsPhoto, "old-photo")
+
+        assertNotNull(newId)
+        assertEquals(sam.copy(imageId = newId), repo.getProfile("user-1"))
+        assertEquals(samsPhoto.copy(id = newId!!), images.getImage(newId))
+        assertEquals(listOf("old-photo"), images.deletedIds)
+    }
+
+    @Test
+    fun setPhoto_toNoPhoto_clearsItAndReturnsNull() = runBlocking {
+        val images = FakeImageRepository()
+        val sam = UserProfile(id = "user-1", name = "Sam", imageId = "old")
+        val repo = FakeProfileRepository(listOf(sam), images)
+
+        assertNull(repo.setPhoto("user-1", null, "old"))
+
+        assertNull(repo.getProfile("user-1")?.imageId)
+        assertEquals(listOf("old"), images.deletedIds)
+        assertTrue(images.getAllImages().isEmpty())
+    }
+
+    @Test
+    fun setPhoto_whenTheUploadFails_changesNothing() {
+        val images = FakeImageRepository(failAdds = true)
+        val sam = UserProfile(id = "user-1", name = "Sam", imageId = "old-photo")
+        val repo = FakeProfileRepository(listOf(sam), images)
+
+        assertThrows(IOException::class.java) {
+            runBlocking { repo.setPhoto("user-1", samsPhoto, "old-photo") }
+        }
+
+        assertEquals(sam, runBlocking { repo.getProfile("user-1") })
+        assertTrue(images.deletedIds.isEmpty())
+    }
+
+    @Test
+    fun setPhotoAndSetNotificationsEnabled_withNoProfile_throwAndChangeNothing() {
+        val images = FakeImageRepository()
+        val repo = FakeProfileRepository(images = images)
+
+        assertThrows(NoSuchElementException::class.java) {
+            runBlocking { repo.setPhoto("gone", samsPhoto, "old-photo") }
+        }
+        assertTrue(runBlocking { images.getAllImages() }.isEmpty())
+        assertThrows(NoSuchElementException::class.java) {
+            runBlocking { repo.setNotificationsEnabled("gone", false) }
+        }
+        assertTrue(images.deletedIds.isEmpty())
+        assertTrue(runBlocking { repo.getAllProfiles() }.isEmpty())
     }
 
     @Test
@@ -1552,6 +1694,7 @@ class FakeRepositoryTest {
             userId = "user-1",
             nights = listOf("2027-06-01", "2027-06-02"),
             groupSize = 3,
+            rulesAcceptedAt = 1900,
             now = 2000,
         )
 
@@ -1564,6 +1707,7 @@ class FakeRepositoryTest {
         assertEquals(10000L, reservation.totalPriceCents)
         assertEquals("$100", reservation.totalPriceText)
         assertEquals(3, reservation.groupSize)
+        assertEquals(1900L, reservation.rulesAcceptedAt)
         assertEquals(ReservationStatus.CONFIRMED, reservation.status)
 
         // Campsite calendar now holds those nights
@@ -1609,6 +1753,7 @@ class FakeRepositoryTest {
             userId = "user-2",
             nights = listOf("2027-06-01", "2027-06-02"),
             groupSize = 2,
+            rulesAcceptedAt = 2000,
             now = 2000,
         )
 
@@ -1639,6 +1784,7 @@ class FakeRepositoryTest {
             userId = "user-1",
             nights = listOf("2027-06-01"),
             groupSize = 6,
+            rulesAcceptedAt = 2000,
             now = 2000,
         )
 
@@ -1668,6 +1814,7 @@ class FakeRepositoryTest {
             userId = "user-1",
             nights = listOf("2027-06-01"),
             groupSize = 2,
+            rulesAcceptedAt = 6000,
             now = 6000,
         )
         assertEquals(ReserveResult.NotEligible, resultExpired)
@@ -1680,6 +1827,7 @@ class FakeRepositoryTest {
             userId = "user-1",
             nights = listOf("2027-06-01"),
             groupSize = 2,
+            rulesAcceptedAt = 2000,
             now = 2000,
         )
         assertEquals(ReserveResult.NotEligible, resultNotWon)
@@ -1714,6 +1862,7 @@ class FakeRepositoryTest {
             userId = "user-1",
             nights = listOf("2027-06-01"),
             groupSize = 2,
+            rulesAcceptedAt = 2000,
             now = 2000,
         )
 
@@ -1753,6 +1902,7 @@ class FakeRepositoryTest {
             userId = "user-1",
             nights = listOf("2027-06-05"),
             groupSize = 2,
+            rulesAcceptedAt = 2000,
             now = 2000,
         )
 
@@ -1806,6 +1956,7 @@ class FakeRepositoryTest {
             userId = "user-1",
             nights = listOf("2027-06-01"),
             groupSize = 2,
+            rulesAcceptedAt = 2000,
             now = 2000,
         )
 
@@ -1822,6 +1973,96 @@ class FakeRepositoryTest {
         assertEquals("site-1", notice.campsiteId)
         assertEquals("lot-1", notice.lotteryId)
         assertEquals(NotificationTarget.OpenReservation(reservation.id), notice.target)
+    }
+
+    @Test
+    fun createReservation_savesRulesAcceptedAtTimestamp() = runBlocking {
+        val campsite = Campsite(id = "site-1", ownerId = "owner-1", maxOccupancy = 4)
+        val calendar = AvailabilityCalendar(
+            campsiteId = "site-1",
+            openNights = listOf("2027-06-01"),
+        )
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsite))
+        campsiteRepo.saveAvailability(calendar)
+
+        val lottery = Lottery(
+            id = "lot-1",
+            campsiteIds = listOf("site-1"),
+            nightsOffered = listOf("2027-06-01"),
+            bookingStart = 1000,
+            bookingEnd = 5000,
+        )
+        val entry = LotteryEntry(
+            id = "lot-1_user-1",
+            lotteryId = "lot-1",
+            userId = "user-1",
+            status = EntryStatus.WON,
+        )
+        val lotteryRepo = FakeLotteryRepository(listOf(lottery), listOf(entry))
+        val reservationRepo = FakeReservationRepository(
+            campsiteRepository = campsiteRepo,
+            lotteryRepository = lotteryRepo,
+        )
+
+        val result = reservationRepo.createReservation(
+            lotteryId = "lot-1",
+            campsiteId = "site-1",
+            userId = "user-1",
+            nights = listOf("2027-06-01"),
+            groupSize = 2,
+            rulesAcceptedAt = 1850,
+            now = 2000,
+        )
+
+        assertTrue(result is ReserveResult.Success)
+        val reservation = (result as ReserveResult.Success).reservation
+        assertEquals(1850L, reservation.rulesAcceptedAt)
+    }
+
+    @Test
+    fun createReservation_unacceptedRules_returnsError() = runBlocking {
+        val campsite = Campsite(id = "site-1", ownerId = "owner-1", maxOccupancy = 4)
+        val calendar = AvailabilityCalendar(
+            campsiteId = "site-1",
+            openNights = listOf("2027-06-01"),
+        )
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsite))
+        campsiteRepo.saveAvailability(calendar)
+
+        val lottery = Lottery(
+            id = "lot-1",
+            campsiteIds = listOf("site-1"),
+            nightsOffered = listOf("2027-06-01"),
+            bookingStart = 1000,
+            bookingEnd = 5000,
+        )
+        val entry = LotteryEntry(
+            id = "lot-1_user-1",
+            lotteryId = "lot-1",
+            userId = "user-1",
+            status = EntryStatus.WON,
+        )
+        val lotteryRepo = FakeLotteryRepository(listOf(lottery), listOf(entry))
+        val reservationRepo = FakeReservationRepository(
+            campsiteRepository = campsiteRepo,
+            lotteryRepository = lotteryRepo,
+        )
+
+        val result = reservationRepo.createReservation(
+            lotteryId = "lot-1",
+            campsiteId = "site-1",
+            userId = "user-1",
+            nights = listOf("2027-06-01"),
+            groupSize = 2,
+            rulesAcceptedAt = 0L,
+            now = 2000,
+        )
+
+        assertTrue(result is ReserveResult.Error)
+        assertEquals(
+            "Rules must be accepted before reserving",
+            (result as ReserveResult.Error).message,
+        )
     }
 
     // one confirmed stay at Pine Lake for June 1 and 2; June 3 is held by someone else
@@ -1928,5 +2169,79 @@ class FakeRepositoryTest {
         assertThrows(IllegalArgumentException::class.java) {
             runBlocking { reservationRepo.changeStatus("res-1", ReservationStatus.CONFIRMED) }
         }
+    }
+
+    @Test
+    fun rejectTransaction_confirmed_savesRejectedWithTheTrimmedReasonAndTime() = runBlocking {
+        val reservationRepo = pineLakeReservations()
+
+        assertTrue(reservationRepo.rejectTransaction("res-1", "  Forest fire warning  ", 3000))
+
+        val saved = reservationRepo.getReservation("res-1")!!
+        assertEquals(ReservationStatus.REJECTED, saved.status)
+        assertEquals("Forest fire warning", saved.rejectionReason)
+        assertEquals(3000L, saved.statusChangedAt)
+    }
+
+    @Test
+    fun rejectTransaction_releasesOnlyItsNightsAndKeepsOpenNights() = runBlocking {
+        val reservationRepo = pineLakeReservations()
+
+        reservationRepo.rejectTransaction("res-1", "Forest fire warning", 3000)
+
+        val calendar = pineLake.getAvailability("site-1")
+        assertEquals(listOf("2027-06-03"), calendar.heldNights)
+        assertEquals(listOf("2027-06-01", "2027-06-02", "2027-06-03"), calendar.openNights)
+    }
+
+    @Test
+    fun rejectTransaction_cancelledReservation_returnsFalseAndChangesNothing() = runBlocking {
+        val reservationRepo = pineLakeReservations()
+        reservationRepo.changeStatus("res-1", ReservationStatus.CANCELLED, now = 3000)
+        val heldBefore = pineLake.getAvailability("site-1").heldNights
+
+        assertFalse(reservationRepo.rejectTransaction("res-1", "Forest fire warning", 4000))
+
+        val saved = reservationRepo.getReservation("res-1")!!
+        assertEquals(ReservationStatus.CANCELLED, saved.status)
+        assertEquals(3000L, saved.statusChangedAt)
+        assertNull(saved.rejectionReason)
+        assertEquals(heldBefore, pineLake.getAvailability("site-1").heldNights)
+    }
+
+    @Test
+    fun rejectTransaction_alreadyRejected_returnsFalseAndKeepsTheFirstReason() = runBlocking {
+        val reservationRepo = pineLakeReservations()
+        reservationRepo.rejectTransaction("res-1", "Forest fire warning", 3000)
+
+        assertFalse(reservationRepo.rejectTransaction("res-1", "Flooding", 4000))
+
+        val saved = reservationRepo.getReservation("res-1")!!
+        assertEquals("Forest fire warning", saved.rejectionReason)
+        assertEquals(3000L, saved.statusChangedAt)
+    }
+
+    @Test
+    fun rejectTransaction_unknownReservation_returnsFalse() = runBlocking {
+        val reservationRepo = pineLakeReservations()
+        assertFalse(reservationRepo.rejectTransaction("nope", "Forest fire warning", 3000))
+    }
+
+    @Test
+    fun rejectTransaction_blankReason_throwsAndChangesNothing() = runBlocking {
+        val reservationRepo = pineLakeReservations()
+
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { reservationRepo.rejectTransaction("res-1", "   ", 3000) }
+        }
+
+        val saved = reservationRepo.getReservation("res-1")!!
+        assertEquals(ReservationStatus.CONFIRMED, saved.status)
+        assertNull(saved.rejectionReason)
+        assertEquals(
+            listOf("2027-06-01", "2027-06-02", "2027-06-03"),
+            pineLake.getAvailability("site-1").heldNights,
+        )
+        assertTrue(pineLakeInbox.getNotificationsFor("user-1").isEmpty())
     }
 }

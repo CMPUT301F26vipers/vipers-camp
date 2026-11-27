@@ -3,9 +3,9 @@
  * The controller (a ViewModel) behind the Reserve screen (mockup E11, US 01.04.01, US 01.04.02).
  * It loads the won lottery, its active campsites and the chosen campsite's calendar, works out
  * which of the lottery's nights are still free, lets the winner choose among campsites in a
- * multi-site lottery, pick nights in a row, select their group size, reserve the nights (T-03),
- * and adds up the total. The winner can also decline the win and draw a replacement winner
- * through LotteryDrawer (US 01.04.03, T-12).
+ * multi-site lottery, pick nights in a row, select their group size, confirm campsite rules
+ * acceptance (US 02.11.01), reserve the nights (T-03), and adds up the total. The winner can also
+ * decline the win and draw a replacement winner through LotteryDrawer (US 01.04.03, T-12).
  * This is the "Load the Reserve screen", "Reserve" and "Decline a win" parts of the
  * ReservationController CRC card; it is its own class because ReservationController already runs
  * the owner's reservation list (02.07.01).
@@ -111,6 +111,14 @@ class ReserveController(
     /** Number of guests in the group (US 01.04.01, T-03). Defaults to entry groupSize. */
     var groupSize by mutableStateOf(1)
         private set
+
+    /** The time the entrant accepted the rules (US 02.11.01). */
+    var rulesAcceptedAt by mutableStateOf<Long?>(null)
+        private set
+
+    /** True when the entrant has confirmed reading and accepting campsite rules (US 02.11.01). */
+    val rulesAccepted: Boolean
+        get() = rulesAcceptedAt != null
 
     /** True while the screen is loading. */
     var loading by mutableStateOf(true)
@@ -422,6 +430,14 @@ class ReserveController(
         }
     }
 
+    /**
+     * Updates whether the entrant accepted the rules, recording the timestamp when accepted
+     * (US 02.11.01).
+     */
+    fun onRulesAcceptedChange(accepted: Boolean, now: Long = System.currentTimeMillis()) {
+        rulesAcceptedAt = if (accepted) now else null
+    }
+
     /** Clears the current reservation error message. */
     fun clearReserveError() {
         reserveError = null
@@ -476,6 +492,10 @@ class ReserveController(
             reserveError = "Please pick at least one night."
             return ReserveResult.Error(reserveError!!)
         }
+        if (!rulesAccepted) {
+            reserveError = "You must accept the rules and policies to reserve."
+            return ReserveResult.Error(reserveError!!)
+        }
 
         availabilityJob?.cancel()
         availabilityJob = null
@@ -489,6 +509,7 @@ class ReserveController(
                 userId = userId,
                 nights = selectedNights,
                 groupSize = groupSize,
+                rulesAcceptedAt = rulesAcceptedAt!!,
                 now = now,
             )
             when (result) {

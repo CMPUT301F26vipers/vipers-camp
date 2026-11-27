@@ -50,6 +50,14 @@ data class Reservation(
         status == ReservationStatus.CONFIRMED && !LocalDate.parse(checkOut).isBefore(today)
 
     /**
+     * True if it is CONFIRMED and checked out before [today]: a completed stay, shown on the
+     * owner's Past tab (US 02.07.02). On check-out day itself it is still active. Cancelled and
+     * rejected reservations are never completed; they go in the Cancelled tab (US 02.07.03).
+     */
+    fun isCompleted(today: LocalDate): Boolean =
+        status == ReservationStatus.CONFIRMED && LocalDate.parse(checkOut).isBefore(today)
+
+    /**
      * True if the entrant can still cancel: it is CONFIRMED and check-in is [today] or later
      * (US 01.07.01). A check-in that can't be read counts as not cancellable.
      */
@@ -61,6 +69,18 @@ data class Reservation(
             false
         }
     }
+
+    /**
+     * True if the owner can still reject it: it is Active on [today] ([isActive]), so CONFIRMED
+     * and checking out on or after [today] (US 02.08.01). A check-out that can't be read counts
+     * as not rejectable.
+     */
+    fun canReject(today: LocalDate): Boolean =
+        try {
+            isActive(today)
+        } catch (e: DateTimeParseException) {
+            false
+        }
 
     /**
      * The nights this reservation holds, from [checkIn] up to the night before [checkOut], as
@@ -141,5 +161,14 @@ data class Reservation(
         this.userId == ownerId -> null
         userId == ownerId -> this.userId
         else -> ownerId
+    }
+
+    companion object {
+
+        /**
+         * True if [reason] can be saved as a [rejectionReason]: it has something other than
+         * spaces and line breaks (US 02.08.01).
+         */
+        fun isValidRejectionReason(reason: String?): Boolean = !reason.isNullOrBlank()
     }
 }
