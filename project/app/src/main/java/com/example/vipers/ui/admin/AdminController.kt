@@ -220,6 +220,13 @@ class AdminController(
     val removalError: String?
         get() = removeError
 
+    /** Resets removal success and error state. */
+    fun clearRemovalState() {
+        removeSuccess = false
+        removeFailed = false
+        removeError = null
+    }
+
     init {
         loadCampsites()
     }
