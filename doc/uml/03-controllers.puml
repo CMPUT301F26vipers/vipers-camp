@@ -33,6 +33,7 @@ package "app (dependency injection)" {
     lotteryRepository: LotteryRepository
     reservationRepository: ReservationRepository
     notificationRepository: NotificationRepository
+    ratingRepository: RatingRepository
     deviceIdentityManager: DeviceIdentityManager
     lotteryDrawer: LotteryDrawer
     drawAndNotifyWorker: DrawAndNotifyWorker

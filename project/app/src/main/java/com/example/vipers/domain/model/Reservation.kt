@@ -59,6 +59,13 @@ data class Reservation(
         status == ReservationStatus.CONFIRMED && LocalDate.parse(checkOut).isBefore(today)
 
     /**
+     * True if the reservation allows the entrant to rate [campsiteId] on [today] (US 01.13.01).
+     * Must be a completed stay at that campsite (check-out passed, not cancelled or rejected).
+     */
+    fun canRateCampsite(campsiteId: String, today: LocalDate): Boolean =
+        this.campsiteId == campsiteId && isCompleted(today)
+
+    /**
      * True if this reservation belongs in the entrant's Past tab (US 01.06.02): a completed stay
      * ([isCompleted]) or any CANCELLED or REJECTED reservation, regardless of its dates.
      */

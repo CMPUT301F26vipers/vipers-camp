@@ -1,7 +1,7 @@
 /*
  * ReservationTest.kt
  * Unit tests for the Active / Past rule on reservations (US 01.06.01, US 01.06.02), for the
- * completed-stay rule the owner's Past tab uses (US 02.07.02), for which ones can be cancelled
+ * completed-stay rule (US 02.07.02, US 01.13.01), for which ones can be cancelled
  * (US 01.07.01), and for which ones can be rejected and with what reason (US 02.08.01).
  * Known issues: none.
  */
@@ -219,5 +219,41 @@ class ReservationTest {
     @Test
     fun nights_runFromCheckInToTheNightBeforeCheckOut() {
         assertEquals(listOf("2027-05-08", "2027-05-09"), mayEightToTen.nights())
+    }
+
+    @Test
+    fun canRateCampsite_whenCompletedStayAtCampsite() {
+        val res = mayEightToTen.copy(campsiteId = "campsite-1")
+        val afterCheckOut = LocalDate.parse("2027-05-11")
+        assertTrue(res.canRateCampsite("campsite-1", afterCheckOut))
+    }
+
+    @Test
+    fun cannotRateCampsite_whenCampsiteIdDoesNotMatch() {
+        val res = mayEightToTen.copy(campsiteId = "campsite-1")
+        val afterCheckOut = LocalDate.parse("2027-05-11")
+        assertFalse(res.canRateCampsite("campsite-2", afterCheckOut))
+    }
+
+    @Test
+    fun cannotRateCampsite_onCheckOutDayOrDuringStay() {
+        val res = mayEightToTen.copy(campsiteId = "campsite-1")
+        assertFalse(res.canRateCampsite("campsite-1", LocalDate.parse("2027-05-10")))
+        assertFalse(res.canRateCampsite("campsite-1", today))
+    }
+
+    @Test
+    fun cannotRateCampsite_whenCancelledOrRejected() {
+        val afterCheckOut = LocalDate.parse("2027-05-11")
+        val cancelled = mayEightToTen.copy(
+            campsiteId = "campsite-1",
+            status = ReservationStatus.CANCELLED,
+        )
+        val rejected = mayEightToTen.copy(
+            campsiteId = "campsite-1",
+            status = ReservationStatus.REJECTED,
+        )
+        assertFalse(cancelled.canRateCampsite("campsite-1", afterCheckOut))
+        assertFalse(rejected.canRateCampsite("campsite-1", afterCheckOut))
     }
 }
