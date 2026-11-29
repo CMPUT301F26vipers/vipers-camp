@@ -902,26 +902,98 @@ class ReserveControllerTest {
     }
 
     @Test
-    fun fetchData_setsErrorWhenReadingCampsiteFails() = runBlocking {
-        val failingCampsites = object : CampsiteRepository by FakeCampsiteRepository(listOf(hinton)) {
-            override suspend fun getCampsite(id: String): Campsite? =
-                throw IllegalStateException("offline")
+    fun fetchData_partialAndFullCampsiteLookupFailures_preserveUsableSitesRetryAndDecline() = runBlocking {
+        var failHinton = true
+        val baseCampsites = FakeCampsiteRepository(listOf(hinton, jasper.copy(maxOccupancy = 6)))
+        baseCampsites.saveAvailability(hintonCalendar)
+        baseCampsites.saveAvailability(
+            AvailabilityCalendar(campsiteId = "jasper", openNights = listOf("2027-05-25")),
+        )
+        val flakyCampsites = object : CampsiteRepository by baseCampsites {
+            override suspend fun getCampsite(id: String): Campsite? {
+                if (id == "hinton" && failHinton) throw IllegalStateException("timeout")
+                return baseCampsites.getCampsite(id)
+            }
         }
         val lotteries = FakeLotteryRepository(listOf(lottery), listOf(entry(EntryStatus.WON)))
+        val reservations = FakeReservationRepository(flakyCampsites, lotteries)
         val controller = ReserveController(
-            campsiteRepository = failingCampsites,
+            campsiteRepository = flakyCampsites,
             lotteryRepository = lotteries,
-            reservationRepository = FakeReservationRepository(failingCampsites, lotteries),
+            reservationRepository = reservations,
             userId = "user-sam",
             lotteryId = "lot-may",
             campsiteId = null,
-            lotteryDrawer = drawerFor(lotteries, failingCampsites),
+            lotteryDrawer = drawerFor(lotteries, flakyCampsites),
         )
 
+        // Partial failure: Jasper still loads and can be reserved; campsiteLoadError offers retry
         controller.fetchData(duringBooking)
+        assertNull(controller.error)
+        assertEquals(
+            "Unable to load all campsites. Please try again.",
+            controller.campsiteLoadError,
+        )
+        assertEquals(listOf("jasper"), controller.availableCampsites.map { it.id })
+        assertTrue(controller.isMultiSite)
+        assertEquals("jasper", controller.campsite?.id)
+        assertEquals(listOf("2027-05-25"), controller.freeNights)
 
-        assertEquals("Unable to load your win.", controller.error)
-        assertFalse(controller.loading)
+        controller.onNightTap("2027-05-25")
+        controller.onRulesAcceptedChange(true, duringBooking)
+        val partialReserve = controller.reserveNights(duringBooking)
+        assertTrue(partialReserve is ReserveResult.Success)
+        assertEquals("jasper", (partialReserve as ReserveResult.Success).reservation.campsiteId)
+
+        // Retry after Hinton recovers clears campsiteLoadError and loads both sites cleanly
+        failHinton = false
+        val retryLotteries = FakeLotteryRepository(listOf(lottery), listOf(entry(EntryStatus.WON)))
+        val retryController = ReserveController(
+            campsiteRepository = flakyCampsites,
+            lotteryRepository = retryLotteries,
+            reservationRepository = FakeReservationRepository(flakyCampsites, retryLotteries),
+            userId = "user-sam",
+            lotteryId = "lot-may",
+            campsiteId = null,
+            lotteryDrawer = drawerFor(retryLotteries, flakyCampsites),
+        )
+        failHinton = true
+        retryController.fetchData(duringBooking)
+        assertNotNull(retryController.campsiteLoadError)
+        failHinton = false
+        retryController.fetchData(duringBooking)
+        assertNull(retryController.campsiteLoadError)
+        assertEquals(listOf("hinton", "jasper"), retryController.availableCampsites.map { it.id })
+        assertEquals("jasper", retryController.campsite?.id)
+
+        // All campsite lookups fail: Decline stays available for an open win
+        val allFailingCampsites = object : CampsiteRepository by baseCampsites {
+            override suspend fun getCampsite(id: String): Campsite? =
+                throw IllegalStateException("offline")
+        }
+        val declineController = ReserveController(
+            campsiteRepository = allFailingCampsites,
+            lotteryRepository = retryLotteries,
+            reservationRepository = FakeReservationRepository(allFailingCampsites, retryLotteries),
+            userId = "user-sam",
+            lotteryId = "lot-may",
+            campsiteId = null,
+            lotteryDrawer = drawerFor(retryLotteries, allFailingCampsites),
+        )
+        declineController.fetchData(duringBooking)
+        assertNull(declineController.error)
+        assertEquals(
+            "Unable to load all campsites. Please try again.",
+            declineController.campsiteLoadError,
+        )
+        assertTrue(declineController.availableCampsites.isEmpty())
+        assertNull(declineController.campsite)
+        assertEquals(OfferState.OPEN, declineController.offerState)
+        assertTrue(declineController.canDecline)
+
+        declineController.decline(duringBooking)
+        assertEquals(EntryStatus.DECLINED, retryLotteries.getEntry("lot-may", "user-sam")?.status)
+        assertEquals(OfferState.USED, declineController.offerState)
     }
 
     @Test
@@ -1024,9 +1096,10 @@ class ReserveControllerTest {
         assertNull(controller.confirmedReservation)
         assertTrue(reservations.getReservationsForUser("user-sam").isEmpty())
 
-        // Reducing guest count down to maxOccupancy = 2 allows reserving
+        // Reducing guest count down to maxOccupancy = 2 allows reserving once rules are accepted
         repeat(3) { controller.decrementGroupSize() }
         assertEquals(2, controller.groupSize)
+        controller.onRulesAcceptedChange(true, duringBooking)
         val succeeded = controller.reserveNights(duringBooking)
         assertTrue(succeeded is ReserveResult.Success)
         val res = (succeeded as ReserveResult.Success).reservation
@@ -1121,6 +1194,7 @@ class ReserveControllerTest {
                 userId: String,
                 nights: List<String>,
                 groupSize: Int,
+                rulesAcceptedAt: Long,
                 now: Long,
             ): ReserveResult {
                 gate.await()
@@ -1130,6 +1204,7 @@ class ReserveControllerTest {
                     userId,
                     nights,
                     groupSize,
+                    rulesAcceptedAt,
                     now,
                 )
             }
@@ -1145,6 +1220,7 @@ class ReserveControllerTest {
         )
         controller.fetchData(duringBooking)
         controller.onNightTap("2027-05-22")
+        controller.onRulesAcceptedChange(true, duringBooking)
 
         val inFlight = async { controller.reserveNights(duringBooking) }
         yield()
@@ -1218,6 +1294,7 @@ class ReserveControllerTest {
         controller.fetchData(duringBooking)
         controller.selectCampsite("jasper", duringBooking)
         controller.onNightTap("2027-05-25")
+        controller.onRulesAcceptedChange(true, duringBooking)
 
         // Another winner takes May 25 at Jasper first
         val cal = campsites.getAvailability("jasper")
@@ -1226,6 +1303,7 @@ class ReserveControllerTest {
         val conflict = controller.reserveNights(duringBooking)
         assertEquals(ReserveResult.Conflict, conflict)
         assertEquals("jasper", controller.campsite?.id)
+        assertTrue(controller.rulesAccepted)
         assertEquals(listOf("2027-05-26"), controller.freeNights)
         assertTrue(controller.selectedNights.isEmpty())
 
@@ -1242,6 +1320,7 @@ class ReserveControllerTest {
             userId = "user-sam",
             nights = listOf("2027-05-18"),
             groupSize = 2,
+            rulesAcceptedAt = duringBooking,
             now = duringBooking,
         )
         assertEquals(ReserveResult.NotEligible, secondAttempt)
@@ -1385,5 +1464,227 @@ class ReserveControllerTest {
         assertEquals("Unable to load your win.", controller.error)
         assertEquals(EntryStatus.WON, controller.entry?.status)
         assertEquals(OfferState.OPEN, controller.offerState)
+    }
+
+    @Test
+    fun rulesAcceptance_resetsOnSwitchAndFallback_preservedOnRetryAndRefresh_cannotCrossAuthorize() = runBlocking {
+        var jasperRemoved = false
+        var failJasperCalendar = false
+        val baseCampsites = FakeCampsiteRepository(listOf(hinton, jasper.copy(maxOccupancy = 6)))
+        baseCampsites.saveAvailability(hintonCalendar)
+        baseCampsites.saveAvailability(
+            AvailabilityCalendar(campsiteId = "jasper", openNights = listOf("2027-05-25", "2027-05-26")),
+        )
+        val dynamicCampsites = object : CampsiteRepository by baseCampsites {
+            override suspend fun getCampsite(id: String): Campsite? {
+                val site = baseCampsites.getCampsite(id) ?: return null
+                return if (id == "jasper" && jasperRemoved) site.copy(removed = true) else site
+            }
+
+            override suspend fun getAvailability(campsiteId: String): AvailabilityCalendar {
+                if (campsiteId == "jasper" && failJasperCalendar) {
+                    throw IllegalStateException("calendar error")
+                }
+                return baseCampsites.getAvailability(campsiteId)
+            }
+        }
+        val lotteries = FakeLotteryRepository(listOf(lottery), listOf(entry(EntryStatus.WON)))
+        val controller = ReserveController(
+            campsiteRepository = dynamicCampsites,
+            lotteryRepository = lotteries,
+            reservationRepository = FakeReservationRepository(dynamicCampsites, lotteries),
+            userId = "user-sam",
+            lotteryId = "lot-may",
+            campsiteId = "hinton",
+            lotteryDrawer = drawerFor(lotteries, dynamicCampsites),
+        )
+
+        controller.fetchData(duringBooking)
+        controller.onRulesAcceptedChange(true, duringBooking - 1000L)
+        assertTrue(controller.rulesAccepted)
+
+        // Switching from Hinton to Jasper resets rules acceptance; Hinton acceptance cannot authorize Jasper
+        controller.selectCampsite("jasper", duringBooking)
+        assertFalse(controller.rulesAccepted)
+        assertNull(controller.rulesAcceptedAt)
+        controller.onNightTap("2027-05-25")
+        val blocked = controller.reserveNights(duringBooking)
+        assertEquals(ReserveResult.Error("You must accept the rules and policies to reserve."), blocked)
+
+        // Same-site calendar retry preserves rules acceptance
+        controller.selectCampsite("hinton", duringBooking)
+        failJasperCalendar = true
+        controller.selectCampsite("jasper", duringBooking)
+        assertNotNull(controller.availabilityError)
+        val jasperAcceptTime = duringBooking - 500L
+        controller.onRulesAcceptedChange(true, jasperAcceptTime)
+        assertTrue(controller.rulesAccepted)
+
+        failJasperCalendar = false
+        controller.selectCampsite("jasper", duringBooking)
+        assertNull(controller.availabilityError)
+        assertTrue(controller.rulesAccepted)
+        assertEquals(jasperAcceptTime, controller.rulesAcceptedAt)
+
+        // Same-site refresh preserves rules acceptance
+        controller.fetchData(duringBooking)
+        assertEquals("jasper", controller.campsite?.id)
+        assertTrue(controller.rulesAccepted)
+        assertEquals(jasperAcceptTime, controller.rulesAcceptedAt)
+
+        // Refresh fallback (selected Jasper removed -> falls back to sole active Hinton) resets acceptance
+        jasperRemoved = true
+        controller.fetchData(duringBooking)
+        assertEquals("hinton", controller.campsite?.id)
+        assertFalse(controller.rulesAccepted)
+        assertNull(controller.rulesAcceptedAt)
+
+        // Initial invalid route hint fallback leaves campsite null and ignores rules acceptance until picked
+        jasperRemoved = false
+        val invalidHintController = ReserveController(
+            campsiteRepository = dynamicCampsites,
+            lotteryRepository = lotteries,
+            reservationRepository = FakeReservationRepository(dynamicCampsites, lotteries),
+            userId = "user-sam",
+            lotteryId = "lot-may",
+            campsiteId = "banff",
+            lotteryDrawer = drawerFor(lotteries, dynamicCampsites),
+        )
+        invalidHintController.fetchData(duringBooking)
+        assertNull(invalidHintController.campsite)
+        invalidHintController.onRulesAcceptedChange(true, duringBooking)
+        assertFalse(invalidHintController.rulesAccepted)
+        assertNull(invalidHintController.rulesAcceptedAt)
+    }
+
+    @Test
+    fun selectCampsite_refreshDuringSuspendedCalendarRead_completesOldReadLastDeterministically() = runBlocking {
+        val oldReadStarted = CompletableDeferred<Unit>()
+        val oldReadGate = CompletableDeferred<AvailabilityCalendar>()
+        var hintonCalls = 0
+        val freshHintonCal = AvailabilityCalendar(
+            campsiteId = "hinton",
+            openNights = listOf("2027-05-26"),
+        )
+        val baseCampsites = FakeCampsiteRepository(listOf(hinton, jasper.copy(maxOccupancy = 6)))
+        baseCampsites.saveAvailability(
+            AvailabilityCalendar(campsiteId = "jasper", openNights = listOf("2027-05-24")),
+        )
+        val racingCampsites = object : CampsiteRepository by baseCampsites {
+            override suspend fun getAvailability(campsiteId: String): AvailabilityCalendar {
+                if (campsiteId == "hinton") {
+                    hintonCalls++
+                    if (hintonCalls == 1) {
+                        oldReadStarted.complete(Unit)
+                        return oldReadGate.await()
+                    }
+                    return freshHintonCal
+                }
+                return baseCampsites.getAvailability(campsiteId)
+            }
+        }
+        val lotteries = FakeLotteryRepository(listOf(lottery), listOf(entry(EntryStatus.WON)))
+        val controller = ReserveController(
+            campsiteRepository = racingCampsites,
+            lotteryRepository = lotteries,
+            reservationRepository = FakeReservationRepository(racingCampsites, lotteries),
+            userId = "user-sam",
+            lotteryId = "lot-may",
+            campsiteId = "jasper",
+            lotteryDrawer = drawerFor(lotteries, racingCampsites),
+        )
+
+        controller.fetchData(duringBooking)
+        assertEquals("jasper", controller.campsite?.id)
+
+        // Switch to Hinton and suspend on its calendar read
+        val staleSwitch = async { controller.selectCampsite("hinton", duringBooking) }
+        oldReadStarted.await()
+        assertEquals("hinton", controller.campsite?.id)
+        assertTrue(controller.loadingAvailability)
+
+        // Refresh while the switch's calendar read is in flight: keeps current site "hinton" and loads fresh calendar
+        controller.fetchData(duringBooking)
+        assertEquals("hinton", controller.campsite?.id)
+        assertEquals(listOf("2027-05-26"), controller.freeNights)
+        assertFalse(controller.loading)
+        assertFalse(controller.loadingAvailability)
+        assertNull(controller.availabilityError)
+
+        // Complete the old calendar read last with different nights; must not overwrite fresh state
+        oldReadGate.complete(hintonCalendar)
+        staleSwitch.await()
+        assertEquals("hinton", controller.campsite?.id)
+        assertEquals(listOf("2027-05-26"), controller.freeNights)
+        assertFalse(controller.loading)
+        assertFalse(controller.loadingAvailability)
+        assertNull(controller.availabilityError)
+    }
+
+    @Test
+    fun fetchDataInFlight_rejectsSwitchingAndOfferActionsUntilRefreshCompletes() = runBlocking {
+        val refreshStarted = CompletableDeferred<Unit>()
+        val refreshGate = CompletableDeferred<Lottery?>()
+        var gateLottery = false
+        val campsites = FakeCampsiteRepository(listOf(hinton, jasper.copy(maxOccupancy = 6)))
+        campsites.saveAvailability(hintonCalendar)
+        campsites.saveAvailability(
+            AvailabilityCalendar(campsiteId = "jasper", openNights = listOf("2027-05-25")),
+        )
+        val baseLotteries = FakeLotteryRepository(listOf(lottery), listOf(entry(EntryStatus.WON)))
+        val countingLotteries = CountingLotteryRepository(baseLotteries)
+        val gatedLotteries = object : LotteryRepository by countingLotteries {
+            override suspend fun getLottery(id: String): Lottery? {
+                if (gateLottery) {
+                    refreshStarted.complete(Unit)
+                    return refreshGate.await()
+                }
+                return countingLotteries.getLottery(id)
+            }
+        }
+        val reservations = FakeReservationRepository(campsites, gatedLotteries)
+        val controller = ReserveController(
+            campsiteRepository = campsites,
+            lotteryRepository = gatedLotteries,
+            reservationRepository = reservations,
+            userId = "user-sam",
+            lotteryId = "lot-may",
+            campsiteId = "hinton",
+            lotteryDrawer = drawerFor(gatedLotteries, campsites),
+        )
+
+        controller.fetchData(duringBooking)
+        controller.onNightTap("2027-05-22")
+        controller.onRulesAcceptedChange(true, duringBooking)
+
+        gateLottery = true
+        val refreshJob = async { controller.fetchData(duringBooking) }
+        refreshStarted.await()
+        assertTrue(controller.loading)
+
+        // While refresh is in flight, switching and offer actions are rejected
+        controller.selectCampsite("jasper", duringBooking)
+        assertEquals("hinton", controller.campsite?.id)
+
+        controller.onNightTap("2027-05-23")
+        assertEquals(listOf("2027-05-22"), controller.selectedNights)
+
+        controller.onRulesAcceptedChange(false)
+        assertTrue(controller.rulesAccepted)
+
+        controller.incrementGroupSize()
+        assertEquals(4, controller.groupSize)
+
+        val reserveAttempt = controller.reserveNights(duringBooking)
+        assertEquals(ReserveResult.Error("A request is already in progress."), reserveAttempt)
+        assertTrue(reservations.getReservationsForUser("user-sam").isEmpty())
+
+        controller.decline(duringBooking)
+        assertEquals(0, countingLotteries.declineCalls)
+
+        refreshGate.complete(lottery)
+        refreshJob.await()
+        assertFalse(controller.loading)
+        assertEquals("hinton", controller.campsite?.id)
     }
 }

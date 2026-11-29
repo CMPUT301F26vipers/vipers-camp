@@ -16,6 +16,10 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -47,6 +51,7 @@ import com.example.vipers.ui.navigation.AppNavigation
 import com.example.vipers.ui.navigation.Routes
 import com.example.vipers.ui.theme.VipersTheme
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import java.time.LocalDate
@@ -294,7 +299,7 @@ class ViewDatesAfterWinningTest {
     private fun startMultiSiteApp(
         hintonCal: AvailabilityCalendar = hintonDisjointCalendar,
         jasperCal: AvailabilityCalendar = jasperDisjointCalendar,
-    ) {
+    ): FakeLotteryRepository {
         val campsites = FakeCampsiteRepository(listOf(hinton, jasper))
         runBlocking {
             campsites.saveAvailability(hintonCal)
@@ -304,6 +309,11 @@ class ViewDatesAfterWinningTest {
             campsiteId = null,
             message = "You won a spot at Hinton Ridge Campground, Jasper Pines.",
         )
+        val lotteries = FakeLotteryRepository(
+            listOf(multiLottery),
+            listOf(samsEntry(EntryStatus.WON)),
+        )
+        val notifications = FakeNotificationRepository(listOf(multiWinNotice))
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
             as CampApp
         app.container = AppContainer(
@@ -312,18 +322,16 @@ class ViewDatesAfterWinningTest {
                 listOf(UserProfile(id = "test-device", name = "Sam Patel")),
             ),
             campsiteRepository = campsites,
-            lotteryRepository = FakeLotteryRepository(
-                listOf(multiLottery),
-                listOf(samsEntry(EntryStatus.WON)),
-            ),
-            reservationRepository = FakeReservationRepository(campsites, FakeLotteryRepository()),
+            lotteryRepository = lotteries,
+            reservationRepository = FakeReservationRepository(campsites, lotteries, notifications),
             messageRepository = FakeMessageRepository(),
-            notificationRepository = FakeNotificationRepository(listOf(multiWinNotice)),
+            notificationRepository = notifications,
             imageRepository = FakeImageRepository(),
         )
         composeRule.setContent {
             VipersTheme { AppNavigation(isAdmin = false, onLoadDemoData = {}) }
         }
+        return lotteries
     }
 
     @Test
@@ -344,8 +352,8 @@ class ViewDatesAfterWinningTest {
     }
 
     @Test
-    fun multiSite_fromWinNotification_listsSitesFirst_andSwitchingClearsPickedNights() {
-        startMultiSiteApp()
+    fun multiSite_fromWinNotification_listsSitesFirst_andSwitchingResetsNightsAndRules_thenConfirms() {
+        val lotteries = startMultiSiteApp()
 
         composeRule.onNodeWithTag("tab_${Routes.NOTIFICATIONS}").performClick()
         composeRule.onNodeWithText("You won the lottery!").performClick()
@@ -356,7 +364,7 @@ class ViewDatesAfterWinningTest {
         composeRule.onNodeWithTag("reserve_choose_campsite_prompt").assertIsDisplayed()
         composeRule.onNodeWithTag("button_reserve").assertDoesNotExist()
 
-        // Choose Hinton first and pick a night
+        // Choose Hinton first, pick a night, and accept Hinton's rules
         composeRule.onNodeWithTag("reserve_campsite_option_hinton").performClick()
         composeRule.onNodeWithTag("reserve_campsite_option_hinton").assert(hasState("Selected"))
         night(0).assert(hasState("Free"))
@@ -366,16 +374,39 @@ class ViewDatesAfterWinningTest {
         composeRule.onNodeWithTag("reserve_total").assertTextEquals("Total $50")
         composeRule.onNodeWithText("Rules: Quiet hours 10 pm to 7 am").performScrollTo()
             .assertIsDisplayed()
+        composeRule.onNodeWithTag("checkbox_accept_rules").performScrollTo().performClick()
+        composeRule.onNodeWithTag("checkbox_accept_rules").assertIsOn()
 
-        // Switch to Jasper: picked night clears, disjoint calendar and rules update
+        // Switch to Jasper: picked night and rules acceptance reset, Reserve disabled until re-accepted
         composeRule.onNodeWithTag("reserve_campsite_option_jasper").performScrollTo().performClick()
         composeRule.onNodeWithTag("reserve_campsite_option_jasper").assert(hasState("Selected"))
-        night(0).assert(hasState("Taken"))
+        night(0).performScrollTo().assert(hasState("Taken"))
         night(5).assert(hasState("Free"))
         composeRule.onNodeWithTag("reserve_nights_price").assertTextEquals("0 nights × $65")
         composeRule.onNodeWithTag("reserve_total").assertTextEquals("Total $0")
         composeRule.onNodeWithText("Rules: No campfires during fire ban").performScrollTo()
             .assertIsDisplayed()
+        composeRule.onNodeWithTag("checkbox_accept_rules").performScrollTo().assertIsOff()
+        composeRule.onNodeWithTag("button_reserve").performScrollTo().assertIsNotEnabled()
+
+        // Pick Jasper night, accept Jasper's rules, and confirm reservation
+        night(5).performScrollTo().performClick()
+        composeRule.onNodeWithTag("checkbox_accept_rules").performScrollTo().performClick()
+        composeRule.onNodeWithTag("checkbox_accept_rules").assertIsOn()
+        composeRule.onNodeWithTag("button_reserve").performScrollTo().assertIsEnabled().performClick()
+
+        composeRule.onNodeWithTag("dialog_reservation_confirmed").assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_campsite_name").assertTextEquals("Jasper Pines")
+        composeRule.onNodeWithTag("confirm_total_price").assertTextEquals("$65")
+        composeRule.onNodeWithTag("button_confirm_done").performClick()
+        composeRule.onNodeWithTag("dialog_reservation_confirmed").assertDoesNotExist()
+
+        runBlocking {
+            assertEquals(
+                EntryStatus.RESERVED,
+                lotteries.getEntry(multiLottery.id, "test-device")?.status,
+            )
+        }
     }
 
     @Test

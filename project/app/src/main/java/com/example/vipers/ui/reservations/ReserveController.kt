@@ -86,7 +86,8 @@ class ReserveController(
 
     /** True when the lottery covers more than one active campsite (US 01.04.02). */
     val isMultiSite: Boolean
-        get() = availableCampsites.size > 1
+        get() = availableCampsites.size > 1 ||
+            (campsiteLoadError != null && (lottery?.campsiteIds?.distinct()?.size ?: 0) > 1)
 
     /** The campsite being reserved, or null until chosen or if none are available. */
     var campsite by mutableStateOf<Campsite?>(null)
@@ -132,6 +133,10 @@ class ReserveController(
     var availabilityError by mutableStateOf<String?>(null)
         private set
 
+    /** Fixed error message when one or more campsite lookups fail (US 01.04.02). */
+    var campsiteLoadError by mutableStateOf<String?>(null)
+        private set
+
     /** True while the reservation request is being processed. */
     var isReserving by mutableStateOf(false)
         private set
@@ -171,9 +176,12 @@ class ReserveController(
         private set
 
     private var availabilityJob: Job? = null
+    private var isRefreshing = false
+    private var refreshGeneration = 0L
     private var selectionGeneration = 0L
     private var initialSelectionDone = false
     private var groupSizeInitialized = false
+    private var lastEffectiveCampsiteId: String? = campsiteId
 
     /** True if the winner can pick nights now at a chosen campsite, but none are left to pick. */
     val noNightsLeft: Boolean
@@ -198,31 +206,45 @@ class ReserveController(
 
     /** Loads the screen in the background. The screen calls this when it opens. */
     fun loadData() {
+        if (isRefreshing || isReserving || isDeclining) return
         viewModelScope.launch { fetchData() }
+    }
+
+    /** Retries loading campsites after a partial or full campsite lookup failure (US 01.04.02). */
+    fun retryCampsiteLoad() {
+        if (isRefreshing || isReserving || isDeclining) return
+        loadData()
     }
 
     /**
      * Gets the lottery, its distinct active campsites, the user's entry and the chosen campsite's
      * calendar at time [now] (milliseconds since 1970), then works out [offerState] and
      * [freeNights]. Preserves the current campsite on refresh if it remains active; otherwise
-     * auto-selects the sole active campsite or preselects a valid route hint. [loadData] runs this
-     * in the background; unit tests call it directly and pass their own [now].
+     * auto-selects the sole active campsite or preselects a valid route hint, resetting rules
+     * acceptance whenever the effective campsite ID changes. [loadData] runs this in the
+     * background; unit tests call it directly and pass their own [now].
      */
     suspend fun fetchData(now: Long = System.currentTimeMillis()) {
         availabilityJob?.cancel()
         availabilityJob = null
-        val generation = ++selectionGeneration
+        val refreshGen = ++refreshGeneration
+        val calendarGen = ++selectionGeneration
+        isRefreshing = true
         loading = true
         loadingAvailability = false
         error = null
+        campsiteLoadError = null
         availabilityError = null
         try {
             // a removed lottery counts as not found
             val found = lotteryRepository.getLottery(lotteryId)?.takeIf { !it.removed }
+            if (refreshGen != refreshGeneration) return
             if (found == null) {
                 lottery = null
                 availableCampsites = emptyList()
                 campsite = null
+                lastEffectiveCampsiteId = null
+                rulesAcceptedAt = null
                 nights = emptyList()
                 freeNights = emptyList()
                 selectedNights = emptyList()
@@ -232,12 +254,27 @@ class ReserveController(
                 return
             }
 
-            // Load distinct active campsites in stored order, skipping missing and removed sites.
-            val sites = found.campsiteIds
-                .distinct()
-                .mapNotNull { id ->
-                    campsiteRepository.getCampsite(id)?.takeIf { !it.removed }
+            // Load distinct active campsites in stored order, isolating per-site lookup failures.
+            var failedCampsiteLookups = 0
+            val sites = mutableListOf<Campsite>()
+            for (id in found.campsiteIds.distinct()) {
+                if (refreshGen != refreshGeneration) return
+                try {
+                    val loadedSite = campsiteRepository.getCampsite(id)?.takeIf { !it.removed }
+                    if (refreshGen != refreshGeneration) return
+                    if (loadedSite != null) {
+                        sites += loadedSite
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (refreshGen != refreshGeneration) return
+                    failedCampsiteLookups++
                 }
+            }
+
+            val loadedEntry = lotteryRepository.getEntry(found.id, userId)
+            if (refreshGen != refreshGeneration) return
 
             val previousId = campsite?.id
             val chosenSite: Campsite? = when {
@@ -249,17 +286,25 @@ class ReserveController(
             }
             initialSelectionDone = true
 
-            val loadedEntry = lotteryRepository.getEntry(found.id, userId)
             if (!groupSizeInitialized && loadedEntry != null && loadedEntry.groupSize > 0) {
                 groupSize = loadedEntry.groupSize
                 groupSizeInitialized = true
             }
-            if (previousId != chosenSite?.id) {
+            if (lastEffectiveCampsiteId != chosenSite?.id) {
+                selectedNights = emptyList()
+                rulesAcceptedAt = null
+                lastEffectiveCampsiteId = chosenSite?.id
+            } else if (previousId != chosenSite?.id) {
                 selectedNights = emptyList()
             }
 
             lottery = found
             availableCampsites = sites
+            campsiteLoadError = if (failedCampsiteLookups > 0) {
+                "Unable to load all campsites. Please try again."
+            } else {
+                null
+            }
             campsite = chosenSite
             nights = found.nightsOffered.distinct().sorted()
             entry = loadedEntry
@@ -271,20 +316,24 @@ class ReserveController(
                 selectedNights = emptyList()
                 return
             }
-            loadAvailabilityFor(chosenSite, found, now, generation)
+            loadAvailabilityFor(chosenSite, found, now, calendarGen)
         } catch (e: CancellationException) {
             // the load was stopped on purpose (the controller is gone), so it didn't fail
             throw e
         } catch (e: Exception) {
+            if (refreshGen != refreshGeneration) return
             error = "Unable to load your win."
         } finally {
-            loading = false
+            if (refreshGen == refreshGeneration) {
+                isRefreshing = false
+                loading = false
+            }
         }
     }
 
     /** Selects [selectedCampsiteId] in the background (US 01.04.02). */
     fun onCampsiteSelect(selectedCampsiteId: String) {
-        if (isReserving || isDeclining) return
+        if (isRefreshing || isReserving || isDeclining) return
         if (campsite?.id == selectedCampsiteId && !loadingAvailability && availabilityError == null) {
             return
         }
@@ -294,20 +343,22 @@ class ReserveController(
 
     /** Retries loading the selected campsite's availability calendar (US 01.04.02). */
     fun retryAvailability() {
+        if (isRefreshing || isReserving || isDeclining) return
         campsite?.id?.let { onCampsiteSelect(it) }
     }
 
     /**
      * Switches to [selectedCampsiteId] and loads its free nights at time [now] (US 01.04.02).
-     * On a real switch, clears picked nights, stale availability, and campsite-specific errors
-     * while preserving [groupSize]. Stale responses from superseded selections are ignored.
+     * On a real switch, clears picked nights, rules acceptance, stale availability, and
+     * campsite-specific errors while preserving [groupSize]. Stale responses from superseded
+     * selections are ignored.
      */
     suspend fun selectCampsite(
         selectedCampsiteId: String,
         now: Long = System.currentTimeMillis(),
     ) {
         val currentLottery = lottery ?: return
-        if (isReserving || isDeclining) return
+        if (isRefreshing || isReserving || isDeclining) return
         val target = availableCampsites.firstOrNull { it.id == selectedCampsiteId } ?: return
         val isSwitch = campsite?.id != target.id
         if (!isSwitch && !loadingAvailability && availabilityError == null) return
@@ -315,9 +366,11 @@ class ReserveController(
         val generation = ++selectionGeneration
         if (isSwitch) {
             campsite = target
+            lastEffectiveCampsiteId = target.id
             selectedNights = emptyList()
             freeNights = emptyList()
             reserveError = null
+            rulesAcceptedAt = null
         }
         loadAvailabilityFor(target, currentLottery, now, generation)
     }
@@ -355,6 +408,7 @@ class ReserveController(
 
     /** Declines the win in the background (US 01.04.03). The screen calls this on Confirm. */
     fun declineWin() {
+        if (isRefreshing || isReserving || isDeclining) return
         viewModelScope.launch { decline() }
     }
 
@@ -371,7 +425,9 @@ class ReserveController(
     suspend fun decline(now: Long = System.currentTimeMillis()) {
         val currentLottery = lottery ?: return
         val currentEntry = entry ?: return
-        if (isDeclining || isReserving || !currentEntry.canDecline(currentLottery, now)) return
+        if (isRefreshing || isDeclining || isReserving || !currentEntry.canDecline(currentLottery, now)) {
+            return
+        }
         val wasLoadingAvailability = loadingAvailability
         availabilityJob?.cancel()
         availabilityJob = null
@@ -406,7 +462,7 @@ class ReserveController(
 
     /** Sets group size within 1..maxOccupancy (T-03). */
     fun onGroupSizeChange(newSize: Int) {
-        if (isReserving || isDeclining) return
+        if (isRefreshing || isReserving || isDeclining) return
         val max = campsite?.maxOccupancy ?: 1
         if (newSize in 1..max) {
             groupSize = newSize
@@ -415,7 +471,7 @@ class ReserveController(
 
     /** Increments group size by 1 up to campsite.maxOccupancy (T-03). */
     fun incrementGroupSize() {
-        if (isReserving || isDeclining) return
+        if (isRefreshing || isReserving || isDeclining) return
         val max = campsite?.maxOccupancy ?: 1
         if (groupSize < max) {
             groupSize++
@@ -424,7 +480,7 @@ class ReserveController(
 
     /** Decrements group size by 1 down to 1 (T-03). */
     fun decrementGroupSize() {
-        if (isReserving || isDeclining) return
+        if (isRefreshing || isReserving || isDeclining) return
         if (groupSize > 1) {
             groupSize--
         }
@@ -435,6 +491,8 @@ class ReserveController(
      * (US 02.11.01).
      */
     fun onRulesAcceptedChange(accepted: Boolean, now: Long = System.currentTimeMillis()) {
+        if (isRefreshing || isReserving || isDeclining) return
+        if (initialSelectionDone && campsite == null) return
         rulesAcceptedAt = if (accepted) now else null
     }
 
@@ -450,6 +508,7 @@ class ReserveController(
 
     /** Reserves the picked nights in the background (T-03). */
     fun reserve() {
+        if (isRefreshing || isReserving || isDeclining) return
         viewModelScope.launch { reserveNights() }
     }
 
@@ -461,7 +520,7 @@ class ReserveController(
      * message and refreshes the calendar so the taken nights are greyed out (AC 4).
      */
     suspend fun reserveNights(now: Long = System.currentTimeMillis()): ReserveResult {
-        if (isReserving || isDeclining) {
+        if (isRefreshing || isReserving || isDeclining) {
             return ReserveResult.Error("A request is already in progress.")
         }
         val lot = lottery ?: run {
@@ -557,6 +616,7 @@ class ReserveController(
     fun onNightTap(night: String) {
         if (
             offerState != OfferState.OPEN ||
+            isRefreshing ||
             isReserving ||
             isDeclining ||
             loadingAvailability ||

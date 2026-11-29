@@ -15,6 +15,8 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -423,19 +425,25 @@ class ReserveChosenNightsTest {
             }
         }
 
-        // Select Hinton, pick night 0, then switch to smaller Jasper
+        // Select Hinton, pick night 0, and accept Hinton's rules
         composeRule.onNodeWithTag("reserve_campsite_option_hinton").performClick()
         night(0).performClick()
         composeRule.onNodeWithTag("reserve_total").assertTextEquals("Total $50")
+        composeRule.onNodeWithTag("checkbox_accept_rules").performScrollTo().performClick()
+        composeRule.onNodeWithTag("checkbox_accept_rules").assertIsOn()
 
+        // Switch to smaller Jasper: picked night and rules acceptance reset, guest count preserved
         composeRule.onNodeWithTag("reserve_campsite_option_jasper").performScrollTo().performClick()
         composeRule.onNodeWithTag("reserve_total").assertTextEquals("Total $0")
         composeRule.onNodeWithTag("reserve_guests_text").performScrollTo()
             .assertTextEquals("4 guests (max 2)")
         composeRule.onNodeWithTag("reserve_guests_over_limit").assertIsDisplayed()
+        composeRule.onNodeWithTag("checkbox_accept_rules").performScrollTo().assertIsOff()
+        composeRule.onNodeWithTag("button_reserve").performScrollTo().assertIsNotEnabled()
 
-        // Oversized group blocks reservation with clear feedback
+        // Pick night 3 and accept Jasper's rules; oversized group still blocks reservation
         night(3).performScrollTo().performClick()
+        composeRule.onNodeWithTag("checkbox_accept_rules").performScrollTo().performClick()
         composeRule.onNodeWithTag("button_reserve").performScrollTo().performClick()
         composeRule.onNodeWithTag("reserve_error_message").performScrollTo()
             .assertTextEquals("Group size cannot exceed the maximum occupancy of 2.")
@@ -464,6 +472,7 @@ class ReserveChosenNightsTest {
                 userId = "sam",
                 nights = listOf(nights[0]),
                 groupSize = 2,
+                rulesAcceptedAt = now,
                 now = now,
             )
             assertEquals(ReserveResult.NotEligible, second)

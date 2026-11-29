@@ -136,13 +136,16 @@ fun ReserveScreen(
                 OfferBanner(controller.offerState, lottery)
 
                 Label("Campsite")
+                val actionsEnabled = !controller.loading && !controller.isReserving && !controller.isDeclining
                 when {
                     controller.availableCampsites.isEmpty() -> {
-                        Text(
-                            "No campsites are available for this lottery.",
-                            color = TextMuted,
-                            modifier = Modifier.testTag("reserve_no_campsites"),
-                        )
+                        if (controller.campsiteLoadError == null) {
+                            Text(
+                                "No campsites are available for this lottery.",
+                                color = TextMuted,
+                                modifier = Modifier.testTag("reserve_no_campsites"),
+                            )
+                        }
                     }
                     !controller.isMultiSite -> {
                         val singleSite = campsite ?: controller.availableCampsites.first()
@@ -162,9 +165,26 @@ fun ReserveScreen(
                         CampsiteSelector(
                             campsites = controller.availableCampsites,
                             selectedCampsite = campsite,
-                            enabled = !controller.isReserving && !controller.isDeclining,
+                            enabled = actionsEnabled,
                             onSelect = controller::onCampsiteSelect,
                         )
+                    }
+                }
+
+                if (controller.campsiteLoadError != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = controller.campsiteLoadError!!,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("reserve_campsites_error"),
+                        )
+                        OutlinedButton(
+                            onClick = controller::retryCampsiteLoad,
+                            enabled = actionsEnabled,
+                            modifier = Modifier.testTag("reserve_campsites_retry"),
+                        ) {
+                            Text("Retry")
+                        }
                     }
                 }
 
@@ -198,7 +218,7 @@ fun ReserveScreen(
                             )
                             OutlinedButton(
                                 onClick = controller::retryAvailability,
-                                enabled = !controller.isReserving && !controller.isDeclining,
+                                enabled = actionsEnabled,
                                 modifier = Modifier.testTag("reserve_availability_retry"),
                             ) {
                                 Text("Retry")
@@ -209,9 +229,7 @@ fun ReserveScreen(
                                 nights = controller.nights,
                                 freeNights = controller.freeNights,
                                 selectedNights = controller.selectedNights,
-                                canPick = controller.offerState == OfferState.OPEN &&
-                                    !controller.isReserving &&
-                                    !controller.isDeclining,
+                                canPick = controller.offerState == OfferState.OPEN && actionsEnabled,
                                 onNightTap = controller::onNightTap,
                             )
                             if (controller.noNightsLeft) {
@@ -234,9 +252,7 @@ fun ReserveScreen(
                     GuestsSection(
                         groupSize = controller.groupSize,
                         maxOccupancy = campsite.maxOccupancy,
-                        canEdit = controller.offerState == OfferState.OPEN &&
-                            !controller.isReserving &&
-                            !controller.isDeclining,
+                        canEdit = controller.offerState == OfferState.OPEN && actionsEnabled,
                         onDecrease = controller::decrementGroupSize,
                         onIncrease = controller::incrementGroupSize,
                     )
@@ -267,7 +283,7 @@ fun ReserveScreen(
                             .fillMaxWidth()
                             .toggleable(
                                 value = controller.rulesAccepted,
-                                enabled = controller.offerState == OfferState.OPEN,
+                                enabled = controller.offerState == OfferState.OPEN && actionsEnabled,
                                 role = Role.Checkbox,
                                 onValueChange = { controller.onRulesAcceptedChange(it) },
                             )
@@ -277,7 +293,7 @@ fun ReserveScreen(
                         Checkbox(
                             checked = controller.rulesAccepted,
                             onCheckedChange = null,
-                            enabled = controller.offerState == OfferState.OPEN,
+                            enabled = controller.offerState == OfferState.OPEN && actionsEnabled,
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
@@ -306,8 +322,7 @@ fun ReserveScreen(
                             controller.rulesAccepted &&
                             !controller.loadingAvailability &&
                             controller.availabilityError == null &&
-                            !controller.isReserving &&
-                            !controller.isDeclining,
+                            actionsEnabled,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Primary),
                         modifier = Modifier
@@ -395,7 +410,7 @@ private fun DeclineSection(controller: ReserveController) {
     when {
         controller.canDecline -> OutlinedButton(
             onClick = { showDialog = true },
-            enabled = !controller.isDeclining && !controller.isReserving,
+            enabled = !controller.loading && !controller.isDeclining && !controller.isReserving,
             shape = ButtonShape,
             border = BorderStroke(1.5.dp, Error),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = Error),

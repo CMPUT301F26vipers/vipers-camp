@@ -34,6 +34,7 @@ import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.domain.model.NotificationType
 import com.example.vipers.domain.model.Region
+import com.example.vipers.domain.repository.CampsiteRepository
 import com.example.vipers.ui.lottery.LotteryDrawer
 import com.example.vipers.ui.theme.VipersTheme
 import kotlinx.coroutines.runBlocking
@@ -372,5 +373,61 @@ class DeclineWinTest {
         runBlocking {
             assertEquals(EntryStatus.WON, lotteries.getEntry("lot-summer", "user-jo")?.status)
         }
+    }
+
+    @Test
+    fun multiSite_allCampsiteLookupsFail_showsRetryAndAllowsDecline() {
+        val baseCampsites = FakeCampsiteRepository(listOf(hinton))
+        val failingCampsites = object : CampsiteRepository by baseCampsites {
+            override suspend fun getCampsite(id: String): Campsite? =
+                throw IllegalStateException("offline")
+        }
+        notifications = FakeNotificationRepository()
+        val multiLottery = lottery.copy(campsiteIds = listOf("hinton", "jasper"))
+        lotteries = FakeLotteryRepository(
+            listOf(multiLottery),
+            listOf(
+                LotteryEntry(
+                    id = LotteryEntry.idFor("lot-summer", "test-device"),
+                    lotteryId = "lot-summer",
+                    userId = "test-device",
+                    groupSize = 4,
+                    status = EntryStatus.WON,
+                ),
+            ),
+            notificationRepository = notifications,
+        )
+        val controller = ReserveController(
+            campsiteRepository = failingCampsites,
+            lotteryRepository = lotteries,
+            userId = "test-device",
+            lotteryId = "lot-summer",
+            campsiteId = null,
+            reservationRepository = FakeReservationRepository(failingCampsites, lotteries),
+            lotteryDrawer = LotteryDrawer(
+                lotteries,
+                notifications,
+                failingCampsites,
+                FakeProfileRepository(),
+                Random(42),
+            ),
+        )
+        composeRule.setContent {
+            VipersTheme {
+                ReserveScreen("lot-summer", null, onBack = {}, controller = controller)
+            }
+        }
+        waitForTag("reserve_campsites_error")
+
+        composeRule.onNodeWithTag("reserve_campsites_error").assertIsDisplayed()
+        composeRule.onNodeWithTag("reserve_campsites_retry").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("reserve_no_campsites").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("button_reserve").fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithTag("reserve_decline").performScrollTo().performClick()
+        composeRule.onNodeWithText("Confirm").performClick()
+        waitForTag("reserve_declined")
+
+        assertEquals(EntryStatus.DECLINED, samsStatus())
     }
 }
