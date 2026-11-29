@@ -1075,6 +1075,7 @@ class LotteryDetailsControllerTest {
         assertFalse(controller.joinSuccess)
         assertFalse(controller.isJoined)
         assertEquals(2, controller.maxOccupancy)
+        assertEquals(1, controller.activeCampsiteCount)
         assertEquals(listOf("camp-small", "camp-large"), controller.lottery?.campsiteIds)
         assertEquals("Group size cannot exceed maximum occupancy of 2", controller.actionError)
         assertNull(lotteryRepository.getEntry(lotteryId, "user-entrant"))
@@ -1114,5 +1115,80 @@ class LotteryDetailsControllerTest {
         assertEquals("Campsite occupancy information is unavailable. Please try again.", controller.actionError)
         assertNull(lotteryRepository.getEntry(lotteryId, "user-entrant"))
         assertTrue(lotteryRepository.getEntries(lotteryId).isEmpty())
+    }
+
+    @Test
+    fun fetchData_whenLotteryIsRemoved_treatsAsNotFound() = runTest {
+        val now = 1_806_100_000_000L
+        lotteryRepository.addLottery(
+            Lottery(
+                id = lotteryId,
+                ownerId = "owner-1",
+                campsiteIds = listOf(campsiteId),
+                nightsOffered = listOf("2027-06-01"),
+                registrationStart = now - 10_000L,
+                registrationEnd = now + 10_000L,
+                bookingStart = now + 15_000L,
+                bookingEnd = now + 25_000L,
+                winnersCount = 1,
+                removed = true,
+            ),
+        )
+        lotteryRepository.seedEntry(
+            LotteryEntry(lotteryId = lotteryId, userId = "user-1", status = EntryStatus.WAITING, groupSize = 2),
+        )
+
+        val controller = LotteryDetailsController(
+            lotteryRepository = lotteryRepository,
+            profileRepository = profileRepository,
+            lotteryId = lotteryId,
+            currentUserId = "user-1",
+            campsiteRepository = campsiteRepository,
+        )
+        controller.fetchData()
+
+        assertFalse(controller.loading)
+        assertNull(controller.error)
+        assertNull(controller.lottery)
+        assertTrue(controller.waitingEntries.isEmpty())
+        assertTrue(controller.allEntries.isEmpty())
+        assertNull(controller.userEntry)
+        assertNull(controller.maxOccupancy)
+        assertNull(controller.activeCampsiteCount)
+    }
+
+    @Test
+    fun performJoin_whenLotteryIsRemoved_returnsFalseAndSetsNotFoundError() = runTest {
+        val now = 1_806_100_000_000L
+        lotteryRepository.addLottery(
+            Lottery(
+                id = lotteryId,
+                ownerId = "owner-1",
+                campsiteIds = listOf(campsiteId),
+                nightsOffered = listOf("2027-06-01"),
+                registrationStart = now - 10_000L,
+                registrationEnd = now + 10_000L,
+                bookingStart = now + 15_000L,
+                bookingEnd = now + 25_000L,
+                winnersCount = 1,
+                removed = true,
+            ),
+        )
+
+        val controller = LotteryDetailsController(
+            lotteryRepository = lotteryRepository,
+            profileRepository = profileRepository,
+            lotteryId = lotteryId,
+            currentUserId = "user-entrant",
+            campsiteRepository = campsiteRepository,
+        )
+        val joined = controller.performJoin(groupSize = 1, now = now)
+
+        assertFalse(joined)
+        assertFalse(controller.joinSuccess)
+        assertFalse(controller.isJoined)
+        assertNull(controller.lottery)
+        assertEquals("Lottery not found.", controller.actionError)
+        assertNull(lotteryRepository.getEntry(lotteryId, "user-entrant"))
     }
 }

@@ -331,4 +331,19 @@ class OwnerCampsiteControllerTest {
         assertNull(controller.qrMessage)
         assertFalse(controller.qrSaveFailed)
     }
+
+    @Test
+    fun fetchData_whenCampsiteIsRemoved_treatsAsNotFound() = runBlocking {
+        val controller = OwnerCampsiteController(
+            FakeCampsiteRepository(listOf(hinton.copy(removed = true))),
+            FakeLotteryRepository(lotteries, entries),
+            "hinton",
+            "owner-priya",
+        )
+
+        controller.fetchData()
+
+        assertNull(controller.campsite)
+        assertTrue(controller.lotteries.isEmpty())
+    }
 }

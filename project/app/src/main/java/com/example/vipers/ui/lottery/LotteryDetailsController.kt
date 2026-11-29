@@ -59,6 +59,8 @@ class LotteryDetailsController(
         private set
     var maxOccupancy by mutableStateOf<Int?>(null)
         private set
+    var activeCampsiteCount by mutableStateOf<Int?>(null)
+        private set
 
     var userEntry by mutableStateOf<LotteryEntry?>(null)
         private set
@@ -167,8 +169,18 @@ class LotteryDetailsController(
         loading = true
         error = null
         try {
-            val loadedLottery = lotteryRepository.getLottery(lotteryId)
+            val loadedLottery = lotteryRepository.getLottery(lotteryId)?.takeIf { !it.removed }
             lottery = loadedLottery
+            if (loadedLottery == null) {
+                allEntries = emptyList()
+                waitingEntries = emptyList()
+                userEntry = null
+                maxOccupancy = null
+                activeCampsiteCount = null
+                userNames = emptyMap()
+                return
+            }
+
             val all = lotteryRepository.getEntries(lotteryId)
             allEntries = all
             val entries = all.filter { it.status == EntryStatus.WAITING }
@@ -178,7 +190,9 @@ class LotteryDetailsController(
                 userEntry = lotteryRepository.getEntry(lotteryId, currentUserId)
             }
 
-            maxOccupancy = resolveMaxOccupancy(loadedLottery)
+            val activeCampsites = resolveActiveCampsites(loadedLottery)
+            activeCampsiteCount = activeCampsites?.size
+            maxOccupancy = activeCampsites?.maxOfOrNull { it.maxOccupancy }
 
             val names = mutableMapOf<String, String>()
             val displayEntries = if (loadedLottery?.drawnAt != null) all else entries
@@ -224,7 +238,7 @@ class LotteryDetailsController(
         leaveSuccess = false
 
         val currentLottery = try {
-            lotteryRepository.getLottery(lotteryId)
+            lotteryRepository.getLottery(lotteryId)?.takeIf { !it.removed }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -237,6 +251,7 @@ class LotteryDetailsController(
         if (currentLottery == null) {
             lottery = null
             maxOccupancy = null
+            activeCampsiteCount = null
             isJoining = false
             actionError = "Lottery not found."
             joinSuccess = false
@@ -262,7 +277,9 @@ class LotteryDetailsController(
             return false
         }
 
-        val limit = resolveMaxOccupancy(currentLottery)
+        val activeCampsites = resolveActiveCampsites(currentLottery)
+        activeCampsiteCount = activeCampsites?.size
+        val limit = activeCampsites?.maxOfOrNull { it.maxOccupancy }
         maxOccupancy = limit
         if (limit == null) {
             isJoining = false
@@ -414,21 +431,21 @@ class LotteryDetailsController(
     }
 
     /**
-     * Resolves the maximum occupancy across all active (non-removed) campsites covered by [lottery].
-     * Returns null if any campsite lookup fails or is missing, or if every included campsite is removed,
-     * ensuring incomplete or removed-site data is not used to bypass occupancy limits.
+     * Resolves active (non-removed) campsites covered by [lottery].
+     * Returns null if any campsite lookup fails or is missing, ensuring incomplete data is not
+     * used to bypass occupancy limits.
      */
-    private suspend fun resolveMaxOccupancy(lottery: Lottery?): Int? {
+    private suspend fun resolveActiveCampsites(lottery: Lottery?): List<com.example.vipers.domain.model.Campsite>? {
         val repo = campsiteRepository ?: return null
         val ids = lottery?.campsiteIds ?: return null
         if (ids.isEmpty()) return null
 
-        val occupancies = mutableListOf<Int>()
+        val active = mutableListOf<com.example.vipers.domain.model.Campsite>()
         for (cid in ids) {
             try {
                 val campsite = repo.getCampsite(cid) ?: return null
                 if (!campsite.removed) {
-                    occupancies.add(campsite.maxOccupancy)
+                    active.add(campsite)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -436,7 +453,7 @@ class LotteryDetailsController(
                 return null
             }
         }
-        return occupancies.maxOrNull()
+        return active
     }
 
     companion object {

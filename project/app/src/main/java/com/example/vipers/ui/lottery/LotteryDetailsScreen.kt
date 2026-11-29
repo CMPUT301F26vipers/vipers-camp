@@ -136,7 +136,8 @@ fun LotteryDetailsScreen(
                         }
 
                         item {
-                            Text("Campsites Covered: ${currentLottery.campsiteIds.size}")
+                            val campsitesCovered = controller.activeCampsiteCount ?: currentLottery.campsiteIds.size
+                            Text("Campsites Covered: $campsitesCovered")
                             if (!currentLottery.nightsDescription.isNullOrBlank()) {
                                 Text("Description: ${currentLottery.nightsDescription}")
                             }
