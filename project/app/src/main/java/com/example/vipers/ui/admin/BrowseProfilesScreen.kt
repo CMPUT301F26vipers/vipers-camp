@@ -1,7 +1,7 @@
 /*
  * BrowseProfilesScreen.kt
- * Shows the list of user profiles for admins (US 03.05.01, mockup A04).
- * Known issues: profile removal is added in US 03.02.01.
+ * Shows the list of user profiles for admins, with profile removal (US 03.02.01, US 03.05.01, mockups A04, A04b, A06).
+ * Known issues: none.
  */
 package com.example.vipers.ui.admin
 
@@ -22,9 +22,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,10 +35,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +60,14 @@ fun BrowseProfilesScreen(
     controller: AdminController = viewModel(factory = AdminController.Factory)
 ) {
     var searchText by rememberSaveable { mutableStateOf("") }
+    var profileToRemove by remember { mutableStateOf<UserProfile?>(null) }
+
+    LaunchedEffect(controller.removeProfileSuccess) {
+        if (controller.removeProfileSuccess) {
+            profileToRemove = null
+            controller.clearProfileRemovalState()
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (controller.profiles.isEmpty()) {
@@ -150,13 +163,127 @@ fun BrowseProfilesScreen(
                         BrowseProfileItem(
                             profile = profile,
                             isOwner = controller.isCampsiteOwner(profile.id),
-                            onClick = { onOpenProfile(profile.id) }
+                            canRemove = !controller.isOwnProfile(profile),
+                            onClick = { onOpenProfile(profile.id) },
+                            onRemove = {
+                                controller.clearProfileRemovalState()
+                                profileToRemove = profile
+                            }
                         )
                     }
                 }
             }
         }
     }
+
+    if (profileToRemove != null) {
+        val profile = profileToRemove!!
+        RemoveProfileDialog(
+            profile = profile,
+            controller = controller,
+            onDismiss = {
+                profileToRemove = null
+                controller.clearProfileRemovalState()
+            },
+            onConfirm = {
+                controller.removeProfile(profile)
+            }
+        )
+    }
+}
+
+/** Confirmation dialog for removing a user profile (US 03.02.01, mockup A06). */
+@Composable
+private fun RemoveProfileDialog(
+    profile: UserProfile,
+    controller: AdminController,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val displayName = profile.name.ifBlank { "Unnamed User" }
+    AlertDialog(
+        onDismissRequest = {
+            if (!controller.isRemovingProfile) {
+                onDismiss()
+            }
+        },
+        title = {
+            Text("Remove $displayName?")
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Are you sure you want to remove $displayName? This will delete their profile " +
+                        "and photo, take them off waiting lists, cancel their active reservations, and " +
+                        "remove any campsites they own.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                if (controller.isRemovingProfile) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .testTag("profile_removal_progress")
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Removing profile…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (controller.removeProfileFailed) {
+                    Text(
+                        text = controller.removeProfileError ?: "Unable to remove profile.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .testTag("profile_removal_error")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (!controller.isRemovingProfile) {
+                        onConfirm()
+                    }
+                },
+                enabled = !controller.isRemovingProfile,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("confirm_remove_profile_button")
+            ) {
+                Text("Remove")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                enabled = !controller.isRemovingProfile,
+                modifier = Modifier.testTag("cancel_remove_profile_button")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 /** Displays a single user profile in the admin list. */
@@ -164,7 +291,9 @@ fun BrowseProfilesScreen(
 private fun BrowseProfileItem(
     profile: UserProfile,
     isOwner: Boolean,
-    onClick: () -> Unit
+    canRemove: Boolean,
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -234,6 +363,22 @@ private fun BrowseProfileItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+
+            if (canRemove) {
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Button(
+                    onClick = onRemove,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("button_remove_${profile.id}")
+                ) {
+                    Text("Remove")
                 }
             }
         }

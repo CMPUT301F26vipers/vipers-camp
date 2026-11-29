@@ -33,6 +33,8 @@ import com.example.vipers.data.fake.FakeProfileRepository
 import com.example.vipers.data.fake.FakeReservationRepository
 import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.ProfileRepository
+import com.example.vipers.domain.service.DeletionService
+import com.example.vipers.domain.service.NotificationService
 import com.example.vipers.ui.navigation.AppRoot
 import com.example.vipers.ui.theme.VipersTheme
 import kotlinx.coroutines.runBlocking
@@ -147,5 +149,27 @@ class WelcomeTest {
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodes(hasTestTag("search_field")).fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test
+    fun nextLaunchAfterAdminRemovesProfile_showsWelcomeFirstLaunchScreen() {
+        runBlocking { profiles.saveProfile(UserProfile(id = "my-phone", name = "Maya Chen")) }
+        val campsites = FakeCampsiteRepository()
+        val lotteries = FakeLotteryRepository()
+        val notifications = FakeNotificationRepository()
+        val deletionService = DeletionService(
+            profiles,
+            campsites,
+            lotteries,
+            FakeReservationRepository(),
+            FakeImageRepository(),
+            NotificationService(notifications, campsites, profiles, lotteries),
+        )
+        runBlocking { deletionService.deleteProfile("my-phone") }
+
+        startApp()
+
+        waitFor("Tell us your name to get started.")
+        composeRule.onNodeWithTag("welcome_name").assertIsDisplayed()
     }
 }

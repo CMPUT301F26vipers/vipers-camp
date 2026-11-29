@@ -1,24 +1,40 @@
 /*
  * BrowseProfilesScreenTest.kt
- * UI tests for BrowseProfilesScreen (US 03.05.01).
+ * UI tests for BrowseProfilesScreen (US 03.02.01, US 03.05.01).
  * Known issues: none.
  */
 package com.example.vipers.ui.admin
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import com.example.vipers.data.fake.FakeCampsiteRepository
+import com.example.vipers.data.fake.FakeImageRepository
+import com.example.vipers.data.fake.FakeLotteryRepository
+import com.example.vipers.data.fake.FakeNotificationRepository
 import com.example.vipers.data.fake.FakeProfileRepository
+import com.example.vipers.data.fake.FakeReservationRepository
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.UserProfile
+import com.example.vipers.domain.repository.CampsiteRepository
+import com.example.vipers.domain.repository.ImageRepository
+import com.example.vipers.domain.repository.LotteryRepository
+import com.example.vipers.domain.repository.NotificationRepository
 import com.example.vipers.domain.repository.ProfileRepository
+import com.example.vipers.domain.repository.ReservationRepository
+import com.example.vipers.domain.service.DeletionService
+import com.example.vipers.domain.service.NotificationService
 import com.example.vipers.ui.theme.VipersTheme
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -27,6 +43,22 @@ class BrowseProfilesScreenTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    private fun createDeletionService(
+        profileRepo: ProfileRepository = FakeProfileRepository(),
+        campsiteRepo: CampsiteRepository = FakeCampsiteRepository(),
+        lotteryRepo: LotteryRepository = FakeLotteryRepository(),
+        reservationRepo: ReservationRepository = FakeReservationRepository(),
+        imageRepo: ImageRepository = FakeImageRepository(),
+        notificationRepo: NotificationRepository = FakeNotificationRepository(),
+    ): DeletionService {
+        val notificationService = NotificationService(
+            notificationRepo, campsiteRepo, profileRepo, lotteryRepo,
+        )
+        return DeletionService(
+            profileRepo, campsiteRepo, lotteryRepo, reservationRepo, imageRepo, notificationService,
+        )
+    }
 
     @Test
     fun profileCards_showCorrectNameEmailAndPhone() {
@@ -217,5 +249,200 @@ class BrowseProfilesScreenTest {
         composeRule.onNodeWithText("Alice Smith").performClick()
 
         assertEquals("u1", openedProfileId)
+    }
+
+    @Test
+    fun removeButtonAppearsForOtherProfilesButNotCurrentAdmin() {
+        val profiles = listOf(
+            UserProfile(id = "admin-1", name = "Admin User", isAdmin = true),
+            UserProfile(id = "u1", name = "Alice Smith"),
+            UserProfile(id = "u2", name = "Bob Jones"),
+        )
+        val profileRepo = FakeProfileRepository(profiles)
+        val controller = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = profileRepo,
+            currentUserId = "admin-1",
+        )
+
+        composeRule.setContent {
+            VipersTheme {
+                BrowseProfilesScreen(onBack = {}, controller = controller)
+            }
+        }
+
+        composeRule.onNodeWithTag("button_remove_admin-1").assertDoesNotExist()
+        composeRule.onNodeWithTag("button_remove_u1").assertIsDisplayed()
+        composeRule.onNodeWithTag("button_remove_u2").assertIsDisplayed()
+    }
+
+    @Test
+    fun tappingRemoveOpensConfirmationDialogWithoutNavigatingToDetails() {
+        val profiles = listOf(
+            UserProfile(id = "u1", name = "Alice Smith"),
+        )
+        val profileRepo = FakeProfileRepository(profiles)
+        val controller = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = profileRepo,
+            currentUserId = "admin-1",
+        )
+        var openedProfileId: String? = null
+
+        composeRule.setContent {
+            VipersTheme {
+                BrowseProfilesScreen(
+                    onBack = {},
+                    onOpenProfile = { openedProfileId = it },
+                    controller = controller,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("button_remove_u1").performClick()
+
+        assertNull(openedProfileId)
+        composeRule.onNodeWithText("Remove Alice Smith?").assertIsDisplayed()
+        composeRule.onNodeWithText("delete their profile and photo", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("cancel_remove_profile_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_remove_profile_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun cancelDoesNotRemoveProfile() {
+        val profiles = listOf(
+            UserProfile(id = "u1", name = "Alice Smith"),
+        )
+        val profileRepo = FakeProfileRepository(profiles)
+        val deletionService = createDeletionService(profileRepo = profileRepo)
+        val controller = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = profileRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+
+        composeRule.setContent {
+            VipersTheme {
+                BrowseProfilesScreen(onBack = {}, controller = controller)
+            }
+        }
+
+        composeRule.onNodeWithTag("button_remove_u1").performClick()
+        composeRule.onNodeWithText("Remove Alice Smith?").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("cancel_remove_profile_button").performClick()
+
+        composeRule.onNodeWithText("Remove Alice Smith?").assertDoesNotExist()
+        composeRule.onNodeWithText("Alice Smith").assertIsDisplayed()
+        assertNotNull(runBlocking { profileRepo.getProfile("u1") })
+    }
+
+    @Test
+    fun confirmRemovesProfileFromRepositoryAndList() {
+        val profiles = listOf(
+            UserProfile(id = "admin-1", name = "Admin User", isAdmin = true),
+            UserProfile(id = "u1", name = "Alice Smith"),
+        )
+        val profileRepo = FakeProfileRepository(profiles)
+        val deletionService = createDeletionService(profileRepo = profileRepo)
+        val controller = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = profileRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+
+        composeRule.setContent {
+            VipersTheme {
+                BrowseProfilesScreen(onBack = {}, controller = controller)
+            }
+        }
+
+        composeRule.onNodeWithTag("button_remove_u1").performClick()
+        composeRule.onNodeWithTag("confirm_remove_profile_button").performClick()
+
+        composeRule.onNodeWithText("Remove Alice Smith?").assertDoesNotExist()
+        composeRule.onNodeWithText("Alice Smith").assertDoesNotExist()
+        composeRule.onNodeWithText("Admin User").assertIsDisplayed()
+        assertNull(runBlocking { profileRepo.getProfile("u1") })
+    }
+
+    @Test
+    fun failedRemovalDisplaysErrorAndPermitsRetry() {
+        val profiles = listOf(UserProfile(id = "u1", name = "Alice Smith"))
+        val fakeRepo = FakeProfileRepository(profiles)
+        var shouldFail = true
+        val failingRepo = object : ProfileRepository by fakeRepo {
+            override suspend fun deleteProfile(id: String, imageId: String?) {
+                if (shouldFail) throw IllegalStateException("Firestore error")
+                fakeRepo.deleteProfile(id, imageId)
+            }
+        }
+        val deletionService = createDeletionService(profileRepo = failingRepo)
+        val controller = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = failingRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+
+        composeRule.setContent {
+            VipersTheme {
+                BrowseProfilesScreen(onBack = {}, controller = controller)
+            }
+        }
+
+        composeRule.onNodeWithTag("button_remove_u1").performClick()
+        composeRule.onNodeWithTag("confirm_remove_profile_button").performClick()
+
+        composeRule.onNodeWithTag("profile_removal_error").assertIsDisplayed()
+        composeRule.onNodeWithText("Unable to remove profile.").assertIsDisplayed()
+        composeRule.onNodeWithText("Remove Alice Smith?").assertIsDisplayed()
+
+        shouldFail = false
+        composeRule.onNodeWithTag("confirm_remove_profile_button").performClick()
+
+        composeRule.onNodeWithText("Remove Alice Smith?").assertDoesNotExist()
+        composeRule.onNodeWithText("Alice Smith").assertDoesNotExist()
+        assertTrue(controller.profiles.isEmpty())
+    }
+
+    @Test
+    fun removalInProgressDisablesDialogActions() {
+        val profiles = listOf(UserProfile(id = "u1", name = "Alice Smith"))
+        val fakeRepo = FakeProfileRepository(profiles)
+        val gate = CompletableDeferred<Unit>()
+        val slowRepo = object : ProfileRepository by fakeRepo {
+            override suspend fun deleteProfile(id: String, imageId: String?) {
+                gate.await()
+                fakeRepo.deleteProfile(id, imageId)
+            }
+        }
+        val deletionService = createDeletionService(profileRepo = slowRepo)
+        val controller = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = slowRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+
+        composeRule.setContent {
+            VipersTheme {
+                BrowseProfilesScreen(onBack = {}, controller = controller)
+            }
+        }
+
+        composeRule.onNodeWithTag("button_remove_u1").performClick()
+        composeRule.onNodeWithTag("confirm_remove_profile_button").performClick()
+
+        composeRule.onNodeWithTag("profile_removal_progress").assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_remove_profile_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("cancel_remove_profile_button").assertIsNotEnabled()
+
+        gate.complete(Unit)
+
+        composeRule.onNodeWithText("Remove Alice Smith?").assertDoesNotExist()
+        composeRule.onNodeWithText("Alice Smith").assertDoesNotExist()
     }
 }

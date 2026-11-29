@@ -226,6 +226,10 @@ class AdminController(
         removeError = null
     }
 
+    /** Returns true if [profile] belongs to the current admin user. */
+    fun isOwnProfile(profile: UserProfile): Boolean =
+        currentUserId.isNotBlank() && profile.id == currentUserId
+
     /** Resets profile removal success and error state. */
     fun clearProfileRemovalState() {
         removeProfileSuccess = false
@@ -436,7 +440,7 @@ class AdminController(
         removeProfileFailed = false
         removeProfileError = null
         try {
-            if (currentUserId.isNotBlank() && profile.id == currentUserId) {
+            if (isOwnProfile(profile)) {
                 removeProfileFailed = true
                 removeProfileError = "You cannot remove your own profile."
                 return
