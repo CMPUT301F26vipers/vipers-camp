@@ -9,6 +9,7 @@ package com.example.vipers.ui.campsites
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +47,6 @@ import com.example.vipers.ui.common.SavedPhoto
 import com.example.vipers.ui.common.TopBar
 import com.example.vipers.ui.theme.Border
 import com.example.vipers.ui.theme.Shapes
-import androidx.compose.material3.ButtonDefaults
 
 /** The user's own campsites. The "+" in the top bar calls [onAddCampsite]. */
 @Composable
@@ -106,20 +108,38 @@ fun MyCampsitesScreen(
         LaunchedEffect(Unit) { viewModel.loadCampsites() }
         val campsites = viewModel.campsites
 
-        if (campsites.isEmpty()) {
-            Placeholder("You haven't listed any campsites yet.")
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(campsites) { campsite ->
-                    CampsiteItem(
-                        campsite = campsite,
-                        lotteryStatus = viewModel.lotteryStatuses[campsite.id] ?: "None",
-                        onClick = { onOpenCampsite(campsite.id) },
-                    )
+        when {
+            viewModel.loading && campsites.isEmpty() && viewModel.error == null -> {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+            viewModel.error != null && campsites.isEmpty() -> {
+                Text(
+                    text = viewModel.error!!,
+                    modifier = Modifier.padding(16.dp),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            campsites.isEmpty() -> {
+                Placeholder("You haven't listed any campsites yet.")
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(campsites) { campsite ->
+                        CampsiteItem(
+                            campsite = campsite,
+                            lotteryStatus = viewModel.lotteryStatuses[campsite.id] ?: "No lottery",
+                            onClick = { onOpenCampsite(campsite.id) },
+                        )
+                    }
                 }
             }
         }
@@ -137,7 +157,7 @@ fun MyCampsitesScreen(
 @Composable
 fun CampsiteItem(
     campsite: Campsite,
-    lotteryStatus: String = "None",
+    lotteryStatus: String = "No lottery",
     onClick: () -> Unit,
 ) {
     Surface(

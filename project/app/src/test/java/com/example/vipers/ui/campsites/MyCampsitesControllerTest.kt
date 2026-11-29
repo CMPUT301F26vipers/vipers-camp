@@ -13,6 +13,7 @@ import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryStatus
 import com.example.vipers.domain.repository.CampsiteRepository
+import com.example.vipers.domain.repository.LotteryRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,7 +33,7 @@ class MyCampsitesControllerTest {
     @Test
     fun fetchCampsites_withNoCampsites_returnsEmptyList() = runBlocking {
         val fakeRepo = FakeCampsiteRepository(initial = listOf(otherCampsite))
-        val viewModel = MyCampsitesController(fakeRepo, myUserId)
+        val viewModel = MyCampsitesController(fakeRepo, FakeLotteryRepository(), myUserId)
 
         viewModel.fetchCampsites(now = fixedNow)
 
@@ -44,7 +45,7 @@ class MyCampsitesControllerTest {
     @Test
     fun fetchCampsites_withCampsites_returnsPopulatedList() = runBlocking {
         val fakeRepo = FakeCampsiteRepository(initial = listOf(campsite1, campsite2))
-        val viewModel = MyCampsitesController(fakeRepo, myUserId)
+        val viewModel = MyCampsitesController(fakeRepo, FakeLotteryRepository(), myUserId)
 
         viewModel.fetchCampsites(now = fixedNow)
 
@@ -57,7 +58,7 @@ class MyCampsitesControllerTest {
     @Test
     fun fetchCampsites_withCampsitesButNothingUnderUser_returnsEmptyList() = runBlocking {
         val fakeRepo = FakeCampsiteRepository(initial = listOf(otherCampsite))
-        val viewModel = MyCampsitesController(fakeRepo, myUserId)
+        val viewModel = MyCampsitesController(fakeRepo, FakeLotteryRepository(), myUserId)
 
         viewModel.fetchCampsites(now = fixedNow)
 
@@ -65,7 +66,7 @@ class MyCampsitesControllerTest {
     }
 
     @Test
-    fun fetchCampsites_withNoLotteries_statusIsNone() = runBlocking {
+    fun fetchCampsites_withNoLotteries_statusIsNoLottery() = runBlocking {
         val campsiteRepo = FakeCampsiteRepository(listOf(campsite1))
         val lotteryRepo = FakeLotteryRepository()
         val controller = MyCampsitesController(campsiteRepo, lotteryRepo, myUserId)
@@ -73,7 +74,7 @@ class MyCampsitesControllerTest {
         controller.fetchCampsites(now = fixedNow)
 
         assertEquals(1, controller.campsites.size)
-        assertEquals("None", controller.lotteryStatuses["c1"])
+        assertEquals("No lottery", controller.lotteryStatuses["c1"])
         assertFalse(controller.loading)
         assertNull(controller.error)
     }
@@ -248,22 +249,25 @@ class MyCampsitesControllerTest {
 
         controller.fetchCampsites(now = fixedNow)
 
-        assertEquals("None", controller.lotteryStatuses["c1"])
+        assertEquals("No lottery", controller.lotteryStatuses["c1"])
     }
 
     @Test
-    fun fetchCampsites_nullLotteryRepository_leavesStatusesEmpty() = runBlocking {
+    fun fetchCampsites_lotteryRepositoryThrows_setsStatusToUnavailable() = runBlocking {
         val campsiteRepo = FakeCampsiteRepository(listOf(campsite1))
-        val controller = MyCampsitesController(
-            campsiteRepository = campsiteRepo,
-            ownerId = myUserId,
-            lotteryRepository = null,
-        )
+        val failingLotteryRepo = object : LotteryRepository by FakeLotteryRepository() {
+            override suspend fun getLotteriesForCampsite(campsiteId: String): List<Lottery> {
+                throw RuntimeException("Network error")
+            }
+        }
+        val controller = MyCampsitesController(campsiteRepo, failingLotteryRepo, myUserId)
 
         controller.fetchCampsites(now = fixedNow)
 
         assertEquals(1, controller.campsites.size)
-        assertTrue(controller.lotteryStatuses.isEmpty())
+        assertEquals("Unavailable", controller.lotteryStatuses["c1"])
+        assertFalse(controller.loading)
+        assertNull(controller.error)
     }
 
     @Test
@@ -281,7 +285,7 @@ class MyCampsitesControllerTest {
             override suspend fun getAvailability(campsiteId: String) = AvailabilityCalendar()
             override suspend fun saveAvailability(calendar: AvailabilityCalendar) {}
         }
-        val controller = MyCampsitesController(failingRepo, myUserId)
+        val controller = MyCampsitesController(failingRepo, FakeLotteryRepository(), myUserId)
 
         controller.fetchCampsites(now = fixedNow)
 
@@ -301,7 +305,7 @@ class MyCampsitesControllerTest {
     }
 
     @Test
-    fun companion_calculateLotteryStatus_emptyListReturnsNone() {
-        assertEquals("None", MyCampsitesController.calculateLotteryStatus(emptyList()))
+    fun companion_calculateLotteryStatus_emptyListReturnsNoLottery() {
+        assertEquals("No lottery", MyCampsitesController.calculateLotteryStatus(emptyList()))
     }
 }

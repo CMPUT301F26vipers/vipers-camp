@@ -33,15 +33,9 @@ import kotlinx.coroutines.launch
  */
 class MyCampsitesController(
     private val campsiteRepository: CampsiteRepository,
-    private val lotteryRepository: LotteryRepository?,
+    private val lotteryRepository: LotteryRepository,
     val ownerId: String,
 ) : ViewModel() {
-
-    /** Secondary constructor without lotteryRepository for backwards compatibility. */
-    constructor(
-        campsiteRepository: CampsiteRepository,
-        ownerId: String,
-    ) : this(campsiteRepository, null, ownerId)
 
     /** The owner's listed campsites. */
     var campsites by mutableStateOf<List<Campsite>>(emptyList())
@@ -77,12 +71,17 @@ class MyCampsitesController(
             val list = campsiteRepository.getCampsitesByOwner(ownerId)
             campsites = list
             val statuses = mutableMapOf<String, String>()
-            if (lotteryRepository != null) {
-                for (site in list) {
+            for (site in list) {
+                val status = try {
                     val lotteries = lotteryRepository.getLotteriesForCampsite(site.id)
                         .filter { !it.removed }
-                    statuses[site.id] = calculateLotteryStatus(lotteries, now)
+                    calculateLotteryStatus(lotteries, now)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "Unavailable"
                 }
+                statuses[site.id] = status
             }
             lotteryStatuses = statuses
         } catch (e: CancellationException) {
@@ -104,7 +103,7 @@ class MyCampsitesController(
             now: Long = System.currentTimeMillis(),
         ): String {
             val active = lotteries.filter { !it.removed }
-            if (active.isEmpty()) return "None"
+            if (active.isEmpty()) return "No lottery"
             val open = active.firstOrNull { it.status(now) == LotteryStatus.OPEN }
             if (open != null) return formatStatus(LotteryStatus.OPEN)
             val drawn = active.firstOrNull { it.status(now) == LotteryStatus.DRAWN }
