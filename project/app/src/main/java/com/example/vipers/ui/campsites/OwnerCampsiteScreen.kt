@@ -366,7 +366,12 @@ private fun SectionTitle(text: String) {
 private fun LotteryRow(lottery: Lottery, entrySummary: String, onClick: () -> Unit) {
     // the labels from mockups O04 and O01
     val status = lottery.status(System.currentTimeMillis())
-    val statusLabel = MyCampsitesController.formatStatus(status)
+    val statusLabel = when (status) {
+        LotteryStatus.OPEN -> "Open"
+        LotteryStatus.UPCOMING -> "Upcoming"
+        LotteryStatus.DRAWN -> "Booking period"
+        LotteryStatus.CLOSED -> "Closed"
+    }
     val isOpen = status == LotteryStatus.OPEN
     val displayNights = lottery.nightsDescription
         ?: lottery.nightsOffered.firstOrNull()
