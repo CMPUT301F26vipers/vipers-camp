@@ -49,4 +49,19 @@ interface NotificationRepository {
      * @throws Exception if they can't be loaded, e.g. offline with nothing cached or permission denied.
      */
     suspend fun getAllNotifications(): List<Notification>
+
+    /**
+     * Returns [recipientId]'s notifications that haven't been shown as a phone notification yet
+     * ([Notification.shownOnDevice] is false), oldest first by [Notification.createdAt] (T-14).
+     */
+    suspend fun listUnshownOnDevice(recipientId: String): List<Notification>
+
+    /**
+     * Sets [Notification.shownOnDevice] to true on the notification with this [notificationId],
+     * only if it is still false, and changes no other field (T-14). Returns true if it changed
+     * the notification, or false if there is no such notification or it was already shown, so
+     * two checks running at once post it only once. Firestore does this in a transaction, which
+     * needs a connection.
+     */
+    suspend fun markShownOnDevice(notificationId: String): Boolean
 }
