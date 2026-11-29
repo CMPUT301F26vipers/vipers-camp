@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -268,35 +269,53 @@ private fun MyReservationItem(
         shape = Shapes.medium,
         border = BorderStroke(1.dp, Border),
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
         ) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .background(GreenFillStrong, Shapes.small),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(reservation.campsiteName, fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = formatStayDates(reservation.checkIn, reservation.checkOut) +
-                        " · " + formatGuests(reservation.groupSize),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .background(GreenFillStrong, Shapes.small),
                 )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = reservation.campsiteName,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = formatStayDates(reservation.checkIn, reservation.checkOut) +
+                            " · " + formatGuests(reservation.groupSize),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                StatusChip(reservation.status)
+                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
             }
             if (onRate != null) {
-                TextButton(
-                    onClick = onRate,
-                    modifier = Modifier.testTag("button_rate_campsite"),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
                 ) {
-                    Text("Rate", color = Primary, fontWeight = FontWeight.SemiBold)
+                    TextButton(
+                        onClick = onRate,
+                        modifier = Modifier.testTag("button_rate_campsite"),
+                    ) {
+                        Text("Rate", color = Primary, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
-            StatusChip(reservation.status)
-            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
         }
     }
 }

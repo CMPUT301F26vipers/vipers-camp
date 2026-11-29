@@ -332,7 +332,10 @@ class RateCampsiteTest {
         composeRule.waitForIdle()
 
         // Completed stay displays the "Rate" button (Mockup E14b)
-        composeRule.onNodeWithTag("button_rate_campsite").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("button_rate_campsite")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
 
         // Opens Rate Campsite dialog (Mockup E09)
         composeRule.onNodeWithTag("rate_dialog").assertIsDisplayed()
