@@ -9,6 +9,7 @@
 package com.example.vipers.ui.lottery
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -190,5 +191,35 @@ class WaitingListTest {
         composeRule.onNodeWithText("View Waiting List").performScrollTo().performClick()
 
         assertTrue(opened)
+    }
+
+    @Test
+    fun waitingList_whenLotteryIsRemoved_showsNotFound() {
+        openWaitingList(FakeLotteryRepository(listOf(openLottery.copy(removed = true)), listOf(sam)))
+
+        assertShown("Lottery not found.")
+        composeRule.onAllNodesWithText("Sam Patel").assertCountEquals(0)
+    }
+
+    @Test
+    fun lotteryDetails_whenLotteryIsRemoved_showsNotFoundAndHidesJoin() {
+        val controller = LotteryDetailsController(
+            lotteryRepository = FakeLotteryRepository(listOf(openLottery.copy(removed = true)), listOf(sam)),
+            profileRepository = profiles,
+            lotteryId = "hinton-may",
+            currentUserId = "entrant-1",
+        )
+        composeRule.setContent {
+            VipersTheme {
+                LotteryDetailsScreen(
+                    lotteryId = "hinton-may",
+                    onBack = {},
+                    controller = controller,
+                )
+            }
+        }
+
+        assertShown("Lottery not found.")
+        composeRule.onAllNodesWithText("Join Waiting List").assertCountEquals(0)
     }
 }
