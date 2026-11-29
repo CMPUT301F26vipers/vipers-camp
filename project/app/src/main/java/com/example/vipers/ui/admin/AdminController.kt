@@ -28,7 +28,9 @@ import com.example.vipers.domain.repository.ReservationRepository
 import com.example.vipers.domain.service.DeletionService
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 
 /**
@@ -184,29 +186,9 @@ class AdminController(
     var isRemoving by mutableStateOf(false)
         private set
 
-    /** Alias for [isRemoving]. */
-    val removing: Boolean
-        get() = isRemoving
-
-    /** Alias for [isRemoving]. */
-    val isRemovingCampsite: Boolean
-        get() = isRemoving
-
-    /** Alias for [isRemoving]. */
-    val removalInProgress: Boolean
-        get() = isRemoving
-
     /** Whether the most recent campsite removal succeeded. */
     var removeSuccess by mutableStateOf(false)
         private set
-
-    /** Alias for [removeSuccess]. */
-    val removed: Boolean
-        get() = removeSuccess
-
-    /** Alias for [removeSuccess]. */
-    val isRemoved: Boolean
-        get() = removeSuccess
 
     /** Whether the most recent campsite removal failed. */
     var removeFailed by mutableStateOf(false)
@@ -216,9 +198,7 @@ class AdminController(
     var removeError by mutableStateOf<String?>(null)
         private set
 
-    /** Alias for [removeError]. */
-    val removalError: String?
-        get() = removeError
+    private var removeJob: Job? = null
 
     /** Resets removal success and error state. */
     fun clearRemovalState() {
@@ -304,57 +284,17 @@ class AdminController(
      * Removes [campsite] using [DeletionService] in the background.
      * Prevents duplicate removal requests while one is running.
      */
-    fun removeCampsite(
-        campsite: Campsite,
-        now: Long = System.currentTimeMillis(),
-        today: LocalDate = LocalDate.now(),
-    ) {
-        if (isRemoving) return
+    fun removeCampsite(campsite: Campsite) {
+        if (isRemoving || removeJob?.isActive == true) return
         isRemoving = true
         removeSuccess = false
         removeFailed = false
         removeError = null
-        viewModelScope.launch {
-            try {
-                executeRemoveCampsite(campsite, now, today)
-            } finally {
-                isRemoving = false
-            }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            fetchRemoveCampsite(campsite)
         }
-    }
-
-    /**
-     * Removes the campsite with [campsiteId] using [DeletionService] in the background.
-     * Prevents duplicate removal requests while one is running.
-     */
-    fun removeCampsite(
-        campsiteId: String,
-        now: Long = System.currentTimeMillis(),
-        today: LocalDate = LocalDate.now(),
-    ) {
-        if (isRemoving) return
-        isRemoving = true
-        removeSuccess = false
-        removeFailed = false
-        removeError = null
-        viewModelScope.launch {
-            try {
-                val campsite = campsiteRepository.getCampsite(campsiteId)
-                if (campsite == null) {
-                    removeFailed = true
-                    removeError = "Unable to remove campsite."
-                } else {
-                    executeRemoveCampsite(campsite, now, today)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                removeFailed = true
-                removeError = "Unable to remove campsite."
-            } finally {
-                isRemoving = false
-            }
-        }
+        removeJob = job
+        job.start()
     }
 
     /**
@@ -366,55 +306,13 @@ class AdminController(
         now: Long = System.currentTimeMillis(),
         today: LocalDate = LocalDate.now(),
     ) {
-        if (isRemoving) return
+        val callerJob = currentCoroutineContext()[Job]
+        val isOwnedLaunch = removeJob != null && callerJob == removeJob
+        if (isRemoving && !isOwnedLaunch) return
         isRemoving = true
         removeSuccess = false
         removeFailed = false
         removeError = null
-        try {
-            executeRemoveCampsite(campsite, now, today)
-        } finally {
-            isRemoving = false
-        }
-    }
-
-    /**
-     * Removes the campsite with [campsiteId] and cleans up related reservations, lotteries, and images.
-     * Can be called directly from unit tests using runBlocking or runTest.
-     */
-    suspend fun fetchRemoveCampsite(
-        campsiteId: String,
-        now: Long = System.currentTimeMillis(),
-        today: LocalDate = LocalDate.now(),
-    ) {
-        if (isRemoving) return
-        isRemoving = true
-        removeSuccess = false
-        removeFailed = false
-        removeError = null
-        try {
-            val campsite = campsiteRepository.getCampsite(campsiteId)
-            if (campsite == null) {
-                removeFailed = true
-                removeError = "Unable to remove campsite."
-            } else {
-                executeRemoveCampsite(campsite, now, today)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            removeFailed = true
-            removeError = "Unable to remove campsite."
-        } finally {
-            isRemoving = false
-        }
-    }
-
-    private suspend fun executeRemoveCampsite(
-        campsite: Campsite,
-        now: Long,
-        today: LocalDate,
-    ) {
         try {
             if (campsite.id.isBlank() || campsite.removed) {
                 removeFailed = true
@@ -439,6 +337,9 @@ class AdminController(
         } catch (e: Exception) {
             removeFailed = true
             removeError = "Unable to remove campsite."
+        } finally {
+            if (isOwnedLaunch) removeJob = null
+            isRemoving = false
         }
     }
 

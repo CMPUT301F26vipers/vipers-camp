@@ -1248,28 +1248,6 @@ class AdminControllerTest {
     }
 
     @Test
-    fun fetchRemoveCampsite_byCampsiteId_successfullyRemovesCampsite() = runBlocking {
-        val campsite = Campsite(id = "c1", ownerId = "o1", name = "Camp One")
-        val campsiteRepo = FakeCampsiteRepository(listOf(campsite))
-        val deletionService = createDeletionService(campsiteRepo = campsiteRepo)
-
-        val viewModel = AdminController(
-            campsiteRepository = campsiteRepo,
-            profileRepository = FakeProfileRepository(),
-            deletionService = deletionService,
-        )
-
-        viewModel.fetchRemoveCampsite("c1")
-
-        assertFalse(viewModel.isRemoving)
-        assertTrue(viewModel.removeSuccess)
-        assertFalse(viewModel.removeFailed)
-        assertNull(viewModel.removeError)
-        assertTrue(viewModel.campsites.isEmpty())
-        assertTrue(campsiteRepo.getCampsite("c1")?.removed == true)
-    }
-
-    @Test
     fun fetchRemoveCampsite_whenServiceFails_exposesErrorAndLeavesOperationRetryable() = runBlocking {
         val campsite = Campsite(id = "c1", ownerId = "o1", name = "Camp One")
         val fakeRepo = FakeCampsiteRepository(listOf(campsite))
@@ -1351,6 +1329,43 @@ class AdminControllerTest {
     }
 
     @Test
+    fun removeCampsite_multipleCallsBeforeFirstCoroutineExecutes_preventDuplicates() = runTest {
+        val standardDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(standardDispatcher)
+        try {
+            val campsite = Campsite(id = "c1", ownerId = "o1", name = "Camp One")
+            val fakeRepo = FakeCampsiteRepository(listOf(campsite))
+            var removeCalls = 0
+            val trackingRepo = object : CampsiteRepository by fakeRepo {
+                override suspend fun removeCampsite(id: String) {
+                    removeCalls++
+                    fakeRepo.removeCampsite(id)
+                }
+            }
+            val deletionService = createDeletionService(campsiteRepo = trackingRepo)
+            val viewModel = AdminController(
+                campsiteRepository = trackingRepo,
+                profileRepository = FakeProfileRepository(),
+                deletionService = deletionService,
+            )
+
+            // Launch two calls before any queued coroutine on Main has executed
+            viewModel.removeCampsite(campsite)
+            viewModel.removeCampsite(campsite)
+            assertTrue(viewModel.isRemoving)
+
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(1, removeCalls)
+            assertFalse(viewModel.isRemoving)
+            assertTrue(viewModel.removeSuccess)
+            assertTrue(viewModel.campsites.isEmpty())
+        } finally {
+            Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher())
+        }
+    }
+
+    @Test
     fun fetchRemoveCampsite_missingOrAlreadyRemovedCampsite_isNotRemovedAgain() = runBlocking {
         val removedCampsite = Campsite(id = "c-removed", ownerId = "o1", name = "Old Camp", removed = true)
         val fakeRepo = FakeCampsiteRepository(listOf(removedCampsite))
@@ -1387,12 +1402,6 @@ class AdminControllerTest {
         assertFalse(viewModel.removeSuccess)
         assertTrue(viewModel.removeFailed)
         assertEquals("Unable to remove campsite.", viewModel.removeError)
-
-        // Target by ID is missing
-        viewModel.fetchRemoveCampsite("non-existent-id")
-        assertEquals(0, serviceCallCount)
-        assertFalse(viewModel.removeSuccess)
-        assertTrue(viewModel.removeFailed)
     }
 
     @Test

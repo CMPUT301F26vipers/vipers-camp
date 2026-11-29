@@ -235,27 +235,15 @@ private fun RemoveCampsiteDialog(
                 }
 
                 if (controller.removeFailed) {
-                    Column(
+                    Text(
+                        text = controller.removeError ?: "Unable to remove campsite.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = controller.removeError ?: "Unable to remove campsite.",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.testTag("removal_error")
-                        )
-                        Button(
-                            onClick = onConfirm,
-                            enabled = !controller.isRemoving,
-                            modifier = Modifier.testTag("button_retry")
-                        ) {
-                            Text("Retry")
-                        }
-                    }
+                            .padding(top = 8.dp)
+                            .testTag("removal_error")
+                    )
                 }
             }
         },

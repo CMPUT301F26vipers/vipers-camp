@@ -377,9 +377,9 @@ class BrowseCampsitesScreenTest {
         composeRule.onNodeWithText("Unable to remove campsite.").assertIsDisplayed()
         composeRule.onNodeWithText("Mountain View").assertIsDisplayed()
 
-        // Fix repository and retry from dialog without re-selecting campsite
+        // Fix repository and retry via the existing Remove button without re-selecting campsite
         shouldFail = false
-        composeRule.onNodeWithTag("button_retry").performClick()
+        composeRule.onNodeWithTag("confirm_remove_button").performClick()
 
         // Success: dialog dismissed, campsite removed from list
         composeRule.onNodeWithText("Remove Mountain View?").assertDoesNotExist()
