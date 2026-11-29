@@ -195,14 +195,13 @@ class ReserveController(
                 return
             }
 
-            // only a campsite this lottery covers can be reserved with its win
-            var chosenId = found.campsiteIds.firstOrNull()
-            if (campsiteId != null && campsiteId in found.campsiteIds) {
-                chosenId = campsiteId
-            }
-            var site: Campsite? = null
-            if (chosenId != null) {
-                site = campsiteRepository.getCampsite(chosenId)?.takeIf { !it.removed }
+            // only an active campsite this lottery covers can be reserved with its win
+            val site: Campsite? = if (campsiteId != null && campsiteId in found.campsiteIds) {
+                campsiteRepository.getCampsite(campsiteId)?.takeIf { !it.removed }
+            } else {
+                found.campsiteIds.firstNotNullOfOrNull { cid ->
+                    campsiteRepository.getCampsite(cid)?.takeIf { !it.removed }
+                }
             }
 
             val loadedEntry = lotteryRepository.getEntry(found.id, userId)

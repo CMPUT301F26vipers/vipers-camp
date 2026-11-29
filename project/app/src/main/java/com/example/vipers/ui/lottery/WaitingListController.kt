@@ -81,8 +81,11 @@ class WaitingListController(
         loading = true
         error = null
         try {
-            lottery = lotteryRepository.getLottery(lotteryId)
-            if (lottery == null) {
+            val found = lotteryRepository.getLottery(lotteryId)?.takeIf { !it.removed }
+            lottery = found
+            if (found == null) {
+                entries = emptyList()
+                names = emptyMap()
                 error = "Lottery not found."
                 loading = false
                 return
