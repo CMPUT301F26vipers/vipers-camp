@@ -3,7 +3,8 @@
  * The Reservations tab (mockup E14), with Active and Past tabs. The Active tab lists the entrant's
  * confirmed reservations whose check-out is today or later, soonest first (US 01.06.01). The Past
  * tab lists completed stays, cancelled, and rejected reservations, most recent first (mockup E14b,
- * US 01.06.02). Tapping one opens its details (mockup E15).
+ * US 01.06.02). Completed stays can be rated (mockup E09, US 01.13.01). Tapping a row opens its
+ * details (mockup E15).
  * Known issues: the grey square stands in for the campsite's photo until images are added
  * (US 02.01.02b).
  */
@@ -28,10 +29,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +55,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.vipers.R
 import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.model.ReservationStatus
+import com.example.vipers.ui.campsites.RateCampsiteController
+import com.example.vipers.ui.campsites.RateCampsiteDialog
 import com.example.vipers.ui.common.TopBar
 import com.example.vipers.ui.theme.Border
 import com.example.vipers.ui.theme.Divider
@@ -61,6 +66,7 @@ import com.example.vipers.ui.theme.GreenFillStrong
 import com.example.vipers.ui.theme.Primary
 import com.example.vipers.ui.theme.Shapes
 import com.example.vipers.ui.theme.TextMuted
+import java.time.LocalDate
 
 private enum class MyReservationsTab(val label: String) {
     ACTIVE("Active"),
@@ -80,6 +86,7 @@ fun MyReservationsScreen(
     controller: ReservationController = viewModel(factory = ReservationController.Factory),
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MyReservationsTab.ACTIVE) }
+    var reservationToRate by remember { mutableStateOf<Reservation?>(null) }
 
     // reloads every time the screen is shown again: coming back from the details screen (so a
     // cancelled stay leaves the list) or bringing the app back from the background
@@ -121,7 +128,25 @@ fun MyReservationsScreen(
 
         when (selectedTab) {
             MyReservationsTab.ACTIVE -> ActiveTab(controller, onOpenReservation)
-            MyReservationsTab.PAST -> PastTab(controller, onOpenReservation)
+            MyReservationsTab.PAST -> PastTab(
+                controller = controller,
+                onOpenReservation = onOpenReservation,
+                onRateReservation = { reservationToRate = it },
+            )
+        }
+
+        reservationToRate?.let { res ->
+            RateCampsiteDialog(
+                campsiteName = res.campsiteName,
+                controller = viewModel(
+                    key = "rate_${res.campsiteId}",
+                    factory = RateCampsiteController.factory(res.campsiteId),
+                ),
+                onDismiss = {
+                    reservationToRate = null
+                    controller.loadMyReservations()
+                },
+            )
         }
     }
 }
@@ -177,9 +202,17 @@ private fun ActiveTab(controller: ReservationController, onOpenReservation: (Str
     }
 }
 
-/** The Past tab: a loading indicator, a message, or the list of reservations (US 01.06.02). */
+/**
+ * The Past tab: a loading indicator, a message, or the list of reservations
+ * (US 01.06.02, US 01.13.01).
+ */
 @Composable
-private fun PastTab(controller: ReservationController, onOpenReservation: (String) -> Unit) {
+private fun PastTab(
+    controller: ReservationController,
+    onOpenReservation: (String) -> Unit,
+    onRateReservation: (Reservation) -> Unit,
+) {
+    val today = LocalDate.now()
     when {
         controller.isLoading ->
             Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -193,7 +226,12 @@ private fun PastTab(controller: ReservationController, onOpenReservation: (Strin
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(controller.myPast, key = { it.id }) { reservation ->
-                    MyReservationItem(reservation, onClick = { onOpenReservation(reservation.id) })
+                    val canRate = reservation.isCompleted(today)
+                    MyReservationItem(
+                        reservation = reservation,
+                        onClick = { onOpenReservation(reservation.id) },
+                        onRate = if (canRate) { { onRateReservation(reservation) } } else null,
+                    )
                 }
             }
     }
@@ -216,7 +254,11 @@ private fun TabMessage(text: String) {
 
 /** One reservation: the campsite name, its dates and guests, and its status, as in mockup E14. */
 @Composable
-private fun MyReservationItem(reservation: Reservation, onClick: () -> Unit) {
+private fun MyReservationItem(
+    reservation: Reservation,
+    onClick: () -> Unit,
+    onRate: (() -> Unit)? = null,
+) {
     Surface(
         onClick = onClick,
         modifier = Modifier
@@ -244,6 +286,14 @@ private fun MyReservationItem(reservation: Reservation, onClick: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            if (onRate != null) {
+                TextButton(
+                    onClick = onRate,
+                    modifier = Modifier.testTag("button_rate_campsite"),
+                ) {
+                    Text("Rate", color = Primary, fontWeight = FontWeight.SemiBold)
+                }
             }
             StatusChip(reservation.status)
             Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)

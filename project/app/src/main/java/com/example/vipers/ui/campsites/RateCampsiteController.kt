@@ -71,10 +71,6 @@ class RateCampsiteController(
     var isSubmitted by mutableStateOf(false)
         private set
 
-    init {
-        loadData()
-    }
-
     /** Loads eligibility and any existing rating in the background. */
     fun loadData() {
         viewModelScope.launch { fetchData() }

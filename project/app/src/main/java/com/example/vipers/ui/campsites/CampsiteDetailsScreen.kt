@@ -3,8 +3,9 @@
  * The entrant's view of one campsite (mockups E05 and E05b, US 01.01.05, US 01.01.06), opened by
  * tapping a search result on Home: all its details, the lottery they can join with its registration
  * deadline, and an action to join the waiting list. A winner's Reserve button opens the Reserve
- * screen (US 01.04.01). CampsiteDetailsController loads the data.
- * Known issues: the Rate action is planned for US 01.13.01.
+ * screen (US 01.04.01). Entrants with a completed stay can rate the campsite (mockup E09,
+ * US 01.13.01). CampsiteDetailsController loads the data.
+ * Known issues: none.
  */
 package com.example.vipers.ui.campsites
 
@@ -12,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -23,8 +25,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -56,6 +63,7 @@ import com.example.vipers.ui.theme.TextMuted
  * @param onJoinClick Called when tapping the join action; navigates to the lottery details screen.
  * @param onReserve Called with the won lottery's ID when tapping Reserve (US 01.04.01).
  * @param controller ViewModel that loads the campsite and its active lottery.
+ * @param rateController ViewModel that manages rating eligibility and submission (US 01.13.01).
  */
 @Composable
 fun CampsiteDetailsScreen(
@@ -65,12 +73,16 @@ fun CampsiteDetailsScreen(
     onReserve: (String) -> Unit = {},
     controller: CampsiteDetailsController =
         viewModel(factory = CampsiteDetailsController.factory(campsiteId)),
+    rateController: RateCampsiteController =
+        viewModel(factory = RateCampsiteController.factory(campsiteId)),
 ) {
+    var showRateDialog by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 controller.loadData()
+                rateController.loadData()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -110,7 +122,24 @@ fun CampsiteDetailsScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(campsite.summaryText(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(ratingWithCount(campsite))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            ratingWithCount(campsite),
+                            modifier = Modifier.testTag("campsite_rating"),
+                        )
+                        if (rateController.canRate) {
+                            TextButton(
+                                onClick = { showRateDialog = true },
+                                modifier = Modifier.testTag("button_rate_campsite"),
+                            ) {
+                                Text("Rate", color = Primary, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
                 LotteryBox(
                     lottery = controller.activeLottery,
@@ -124,6 +153,17 @@ fun CampsiteDetailsScreen(
                 )
                 CampsiteDetails(campsite, showSummary = false)
                 CampsiteMapButton(campsite, Modifier.fillMaxWidth())
+
+                if (showRateDialog) {
+                    RateCampsiteDialog(
+                        campsiteName = campsite.name,
+                        controller = rateController,
+                        onDismiss = {
+                            showRateDialog = false
+                            controller.loadData()
+                        },
+                    )
+                }
             }
         }
     }
