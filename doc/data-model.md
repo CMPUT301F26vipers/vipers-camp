@@ -186,6 +186,11 @@ Active ones sorted by check-in, soonest first: the entrant's come from
 `getReservationsForUser(userId)` and the owner's from `getReservationsForOwner(ownerId)`. A
 reservation whose dates can't be read is left out of both lists instead of breaking them.
 
+The owner's Cancelled tab (US 02.07.03) uses the same `getReservationsForOwner(ownerId)` load and
+keeps the ones where `isCancelledOrRejected` is true, whatever their dates, with the most recent
+`statusChangedAt` first (ties by `reservationNumber`). Each row is marked "cancelled <Mon d>" or
+"rejected <Mon d>" (`statusChangeLabel(zone, locale)`), the day of `statusChangedAt` on the phone.
+
 **Cancelling and rejecting** (US 01.07.01, 02.08.01) both use
 `changeStatus(id, status, reason, now)`, so there is one transaction for both. It only changes a
 `CONFIRMED` reservation (otherwise it returns `false` and writes nothing), and in the same
