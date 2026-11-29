@@ -137,6 +137,10 @@ class ReserveController(
     var campsiteLoadError by mutableStateOf<String?>(null)
         private set
 
+    /** True when the selected [campsite]'s lookup threw during refresh and has not yet reloaded. */
+    var selectedCampsiteLoadFailed by mutableStateOf(false)
+        private set
+
     /** True while the reservation request is being processed. */
     var isReserving by mutableStateOf(false)
         private set
@@ -243,6 +247,7 @@ class ReserveController(
                 lottery = null
                 availableCampsites = emptyList()
                 campsite = null
+                selectedCampsiteLoadFailed = false
                 lastEffectiveCampsiteId = null
                 rulesAcceptedAt = null
                 nights = emptyList()
@@ -255,9 +260,10 @@ class ReserveController(
             }
 
             // Load distinct active campsites in stored order, isolating per-site lookup failures.
-            var failedCampsiteLookups = 0
+            val failedCampsiteIds = mutableSetOf<String>()
             val sites = mutableListOf<Campsite>()
-            for (id in found.campsiteIds.distinct()) {
+            val distinctCampsiteIds = found.campsiteIds.distinct()
+            for (id in distinctCampsiteIds) {
                 if (refreshGen != refreshGeneration) return
                 try {
                     val loadedSite = campsiteRepository.getCampsite(id)?.takeIf { !it.removed }
@@ -269,15 +275,21 @@ class ReserveController(
                     throw e
                 } catch (e: Exception) {
                     if (refreshGen != refreshGeneration) return
-                    failedCampsiteLookups++
+                    failedCampsiteIds.add(id)
                 }
             }
 
             val loadedEntry = lotteryRepository.getEntry(found.id, userId)
             if (refreshGen != refreshGeneration) return
 
-            val previousId = campsite?.id
+            val previousSite = campsite
+            val previousId = previousSite?.id
+            val keepUnverifiedPreviousSite =
+                previousSite != null &&
+                    previousSite.id in distinctCampsiteIds &&
+                    previousSite.id in failedCampsiteIds
             val chosenSite: Campsite? = when {
+                keepUnverifiedPreviousSite -> previousSite
                 sites.isEmpty() -> null
                 sites.size == 1 -> sites.first()
                 previousId != null -> sites.firstOrNull { it.id == previousId }
@@ -300,7 +312,8 @@ class ReserveController(
 
             lottery = found
             availableCampsites = sites
-            campsiteLoadError = if (failedCampsiteLookups > 0) {
+            selectedCampsiteLoadFailed = keepUnverifiedPreviousSite
+            campsiteLoadError = if (failedCampsiteIds.isNotEmpty()) {
                 "Unable to load all campsites. Please try again."
             } else {
                 null
@@ -311,6 +324,9 @@ class ReserveController(
             offerState = stateOf(loadedEntry, found, now)
             canDecline = loadedEntry?.canDecline(found, now) == true
 
+            if (keepUnverifiedPreviousSite) {
+                return
+            }
             if (chosenSite == null) {
                 freeNights = emptyList()
                 selectedNights = emptyList()
@@ -366,6 +382,7 @@ class ReserveController(
         val generation = ++selectionGeneration
         if (isSwitch) {
             campsite = target
+            selectedCampsiteLoadFailed = false
             lastEffectiveCampsiteId = target.id
             selectedNights = emptyList()
             freeNights = emptyList()
@@ -491,7 +508,7 @@ class ReserveController(
      * (US 02.11.01).
      */
     fun onRulesAcceptedChange(accepted: Boolean, now: Long = System.currentTimeMillis()) {
-        if (isRefreshing || isReserving || isDeclining) return
+        if (isRefreshing || isReserving || isDeclining || selectedCampsiteLoadFailed) return
         if (initialSelectionDone && campsite == null) return
         rulesAcceptedAt = if (accepted) now else null
     }
@@ -533,6 +550,10 @@ class ReserveController(
         }
         val site = campsite ?: run {
             reserveError = if (isMultiSite) "Please choose a campsite." else "Campsite is not available."
+            return ReserveResult.Error(reserveError!!)
+        }
+        if (selectedCampsiteLoadFailed) {
+            reserveError = campsiteLoadError ?: "Unable to load all campsites. Please try again."
             return ReserveResult.Error(reserveError!!)
         }
         if (loadingAvailability) {
@@ -619,6 +640,7 @@ class ReserveController(
             isRefreshing ||
             isReserving ||
             isDeclining ||
+            selectedCampsiteLoadFailed ||
             loadingAvailability ||
             availabilityError != null ||
             night !in freeNights

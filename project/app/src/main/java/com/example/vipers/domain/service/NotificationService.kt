@@ -193,7 +193,7 @@ class NotificationService(
         promotedAt: Long = System.currentTimeMillis(),
     ): Notification? {
         if (optedIn(listOf(recipientId)).isEmpty()) return null
-        val where = campsiteNamesFor(lottery)
+        val where = bestEffortCampsiteNamesFor(lottery)
         return Notification(
             id = replacementNoticeId(lottery.id, recipientId),
             recipientId = recipientId,
@@ -296,6 +296,13 @@ class NotificationService(
 
     private suspend fun campsiteNamesFor(lottery: Lottery): String {
         val names = lottery.campsiteIds.mapNotNull { campsiteRepository.getCampsite(it)?.name }
+        return if (names.isEmpty()) "a campsite" else names.joinToString(", ")
+    }
+
+    private suspend fun bestEffortCampsiteNamesFor(lottery: Lottery): String {
+        val names = lottery.campsiteIds.mapNotNull { id ->
+            attempt { campsiteRepository.getCampsite(id)?.name }
+        }
         return if (names.isEmpty()) "a campsite" else names.joinToString(", ")
     }
 

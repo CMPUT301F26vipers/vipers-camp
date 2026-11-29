@@ -138,7 +138,7 @@ fun ReserveScreen(
                 Label("Campsite")
                 val actionsEnabled = !controller.loading && !controller.isReserving && !controller.isDeclining
                 when {
-                    controller.availableCampsites.isEmpty() -> {
+                    controller.availableCampsites.isEmpty() && campsite == null -> {
                         if (controller.campsiteLoadError == null) {
                             Text(
                                 "No campsites are available for this lottery.",
@@ -162,8 +162,14 @@ fun ReserveScreen(
                         }
                     }
                     else -> {
+                        val selectorSites = if (campsite != null && controller.availableCampsites.none { it.id == campsite.id }) {
+                            val byId = (controller.availableCampsites + campsite).associateBy { it.id }
+                            lottery.campsiteIds.distinct().mapNotNull { byId[it] }
+                        } else {
+                            controller.availableCampsites
+                        }
                         CampsiteSelector(
-                            campsites = controller.availableCampsites,
+                            campsites = selectorSites,
                             selectedCampsite = campsite,
                             enabled = actionsEnabled,
                             onSelect = controller::onCampsiteSelect,
@@ -189,7 +195,7 @@ fun ReserveScreen(
                 }
 
                 when {
-                    controller.availableCampsites.isEmpty() -> Unit
+                    controller.availableCampsites.isEmpty() && campsite == null -> Unit
                     campsite == null -> {
                         Text(
                             "Choose a campsite to view available nights.",
@@ -229,7 +235,9 @@ fun ReserveScreen(
                                 nights = controller.nights,
                                 freeNights = controller.freeNights,
                                 selectedNights = controller.selectedNights,
-                                canPick = controller.offerState == OfferState.OPEN && actionsEnabled,
+                                canPick = controller.offerState == OfferState.OPEN &&
+                                    !controller.selectedCampsiteLoadFailed &&
+                                    actionsEnabled,
                                 onNightTap = controller::onNightTap,
                             )
                             if (controller.noNightsLeft) {
@@ -278,12 +286,15 @@ fun ReserveScreen(
                         emptyRulesText = "No specific rules",
                     )
 
+                    val rulesAcceptanceEnabled = controller.offerState == OfferState.OPEN &&
+                        !controller.selectedCampsiteLoadFailed &&
+                        actionsEnabled
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .toggleable(
                                 value = controller.rulesAccepted,
-                                enabled = controller.offerState == OfferState.OPEN && actionsEnabled,
+                                enabled = rulesAcceptanceEnabled,
                                 role = Role.Checkbox,
                                 onValueChange = { controller.onRulesAcceptedChange(it) },
                             )
@@ -293,7 +304,7 @@ fun ReserveScreen(
                         Checkbox(
                             checked = controller.rulesAccepted,
                             onCheckedChange = null,
-                            enabled = controller.offerState == OfferState.OPEN && actionsEnabled,
+                            enabled = rulesAcceptanceEnabled,
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
@@ -322,6 +333,7 @@ fun ReserveScreen(
                             controller.rulesAccepted &&
                             !controller.loadingAvailability &&
                             controller.availabilityError == null &&
+                            !controller.selectedCampsiteLoadFailed &&
                             actionsEnabled,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Primary),
