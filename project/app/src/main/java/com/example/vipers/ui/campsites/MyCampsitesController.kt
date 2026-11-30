@@ -69,7 +69,6 @@ class MyCampsitesController(
         error = null
         try {
             val list = campsiteRepository.getCampsitesByOwner(ownerId)
-            campsites = list
             val statuses = mutableMapOf<String, String>()
             for (site in list) {
                 val status = try {
@@ -83,6 +82,7 @@ class MyCampsitesController(
                 }
                 statuses[site.id] = status
             }
+            campsites = list
             lotteryStatuses = statuses
         } catch (e: CancellationException) {
             throw e
