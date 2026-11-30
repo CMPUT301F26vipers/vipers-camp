@@ -1,7 +1,7 @@
 /*
  * AdminController.kt
  * Loads campsites, user profiles, images, and owner-entrant message logs for admin browsing,
- * and removes campsites (US 03.01.01, US 03.04.01, US 03.05.01, US 03.06.01, US 03.12.01).
+ * and removes campsites and user profiles (US 03.01.01, US 03.02.01, US 03.04.01, US 03.05.01, US 03.06.01, US 03.12.01).
  * Known issues: none.
  */
 package com.example.vipers.ui.admin
@@ -71,7 +71,7 @@ data class MessageLogConversation(
     }
 }
 
-/** Loads campsites, user profiles, images, and owner-entrant message logs for admin browsing, and removes campsites. */
+/** Loads campsites, user profiles, images, and owner-entrant message logs for admin browsing, and removes campsites and profiles. */
 class AdminController(
     private val campsiteRepository: CampsiteRepository,
     private val profileRepository: ProfileRepository,
@@ -79,6 +79,7 @@ class AdminController(
     private val messageRepository: MessageRepository? = null,
     private val reservationRepository: ReservationRepository? = null,
     private val deletionService: DeletionService? = null,
+    private val currentUserId: String = "",
 ) : ViewModel() {
 
     var campsites by mutableStateOf<List<Campsite>>(emptyList())
@@ -200,11 +201,40 @@ class AdminController(
 
     private var removeJob: Job? = null
 
+    /** Whether a profile removal is currently in progress. */
+    var isRemovingProfile by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent profile removal succeeded. */
+    var removeProfileSuccess by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent profile removal failed. */
+    var removeProfileFailed by mutableStateOf(false)
+        private set
+
+    /** Error message if profile removal failed, or null. */
+    var removeProfileError by mutableStateOf<String?>(null)
+        private set
+
+    private var removeProfileJob: Job? = null
+
     /** Resets removal success and error state. */
     fun clearRemovalState() {
         removeSuccess = false
         removeFailed = false
         removeError = null
+    }
+
+    /** Returns true if [profile] belongs to the current admin user. */
+    fun isOwnProfile(profile: UserProfile): Boolean =
+        currentUserId.isNotBlank() && profile.id == currentUserId
+
+    /** Resets profile removal success and error state. */
+    fun clearProfileRemovalState() {
+        removeProfileSuccess = false
+        removeProfileFailed = false
+        removeProfileError = null
     }
 
     init {
@@ -372,6 +402,77 @@ class AdminController(
             profilesError = "Unable to load profiles."
         } finally {
             isProfilesLoading = false
+        }
+    }
+
+    /**
+     * Removes [profile] using [DeletionService] in the background.
+     * Prevents duplicate removal requests while one is running.
+     */
+    fun removeProfile(profile: UserProfile) {
+        if (isRemovingProfile || removeProfileJob?.isActive == true) return
+        isRemovingProfile = true
+        removeProfileSuccess = false
+        removeProfileFailed = false
+        removeProfileError = null
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            fetchRemoveProfile(profile)
+        }
+        removeProfileJob = job
+        job.start()
+    }
+
+    /**
+     * Removes [profile] and cleans up its entries, reservations, owned campsites, and photo.
+     * Prevents the current admin from removing their own profile.
+     * Can be called directly from unit tests using runBlocking or runTest.
+     */
+    suspend fun fetchRemoveProfile(
+        profile: UserProfile,
+        now: Long = System.currentTimeMillis(),
+        today: LocalDate = LocalDate.now(),
+    ) {
+        val callerJob = currentCoroutineContext()[Job]
+        val isOwnedLaunch = removeProfileJob != null && callerJob == removeProfileJob
+        if (isRemovingProfile && !isOwnedLaunch) return
+        isRemovingProfile = true
+        removeProfileSuccess = false
+        removeProfileFailed = false
+        removeProfileError = null
+        try {
+            if (isOwnProfile(profile)) {
+                removeProfileFailed = true
+                removeProfileError = "You cannot remove your own profile."
+                return
+            }
+
+            if (profile.id.isBlank()) {
+                removeProfileFailed = true
+                removeProfileError = "Unable to remove profile."
+                return
+            }
+
+            val current = profileRepository.getProfile(profile.id)
+            if (current == null) {
+                removeProfileFailed = true
+                removeProfileError = "Unable to remove profile."
+                return
+            }
+
+            val service = deletionService ?: throw IllegalStateException("DeletionService not configured")
+            service.deleteProfile(current.id, now = now, today = today)
+            profiles = profiles.filter { it.id != current.id }
+            ownerProfileIds = ownerProfileIds - current.id
+            fetchProfiles()
+            removeProfileSuccess = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            removeProfileFailed = true
+            removeProfileError = "Unable to remove profile."
+        } finally {
+            if (isOwnedLaunch) removeProfileJob = null
+            isRemovingProfile = false
         }
     }
 
@@ -545,6 +646,7 @@ class AdminController(
                     messageRepository = application.container.messageRepository,
                     reservationRepository = application.container.reservationRepository,
                     deletionService = application.container.deletionService,
+                    currentUserId = application.container.deviceId,
                 )
             }
         }

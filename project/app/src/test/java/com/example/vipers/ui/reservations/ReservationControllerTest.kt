@@ -1,7 +1,8 @@
 /*
  * ReservationControllerTest.kt
  * Unit tests for ReservationController: the entrant's My Reservations (US 01.06.01, US 01.06.02)
- * and the owner's Active list (US 02.07.01) and Past list (US 02.07.02), using fake repositories.
+ * and the owner's Active list (US 02.07.01), Past list (US 02.07.02) and Cancelled list
+ * (US 02.07.03), using fake repositories.
  * Known issues: none.
  */
 package com.example.vipers.ui.reservations
@@ -13,7 +14,9 @@ import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.ProfileRepository
 import com.example.vipers.domain.repository.ReservationRepository
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -59,6 +62,24 @@ class ReservationControllerTest {
 
     private fun pastReservation(id: String) =
         reservation(id).copy(checkIn = "2027-04-20", checkOut = "2027-04-22")
+
+    private val edmonton = ZoneId.of("America/Edmonton")
+
+    private fun cancelledReservation(id: String, number: String, changedAt: String) =
+        reservation(id).copy(
+            reservationNumber = number,
+            campsiteId = "hinton-ridge",
+            checkIn = "2027-06-04",
+            checkOut = "2027-06-06",
+            totalPriceCents = 9_000,
+            status = ReservationStatus.CANCELLED,
+            statusChangedAt = Instant.parse(changedAt).toEpochMilli(),
+        )
+
+    private fun ReservationController.cancelledIds(): List<String> {
+        runBlocking { fetchOwnerReservations(today, edmonton) }
+        return cancelledRows.map { it.reservationId }
+    }
 
     /** The controller as Sam's device sees it, for My Reservations (US 01.06.01). */
     private fun entrantControllerWith(vararg reservations: Reservation) = ReservationController(
@@ -608,5 +629,138 @@ class ReservationControllerTest {
         assertTrue(controller.loadFailed)
         assertFalse(controller.isLoading)
         assertTrue(controller.myPast.isEmpty())
+    }
+
+    @Test
+    fun fetchOwnerReservations_withCancelledAndRejected_fillsTheCancelledRows() = runBlocking {
+        val controller = controllerWith(
+            reservation("upcoming"),
+            pastReservation("completed"),
+            cancelledReservation("cancelled", "R-20417", "2027-04-22T18:30:00Z"),
+            pastReservation("rejected").copy(
+                reservationNumber = "R-20388",
+                status = ReservationStatus.REJECTED,
+                statusChangedAt = Instant.parse("2027-04-20T16:00:00Z").toEpochMilli(),
+                rejectionReason = "Forest fire warning",
+            ),
+        )
+        controller.fetchOwnerReservations(today, edmonton)
+
+        assertEquals(
+            listOf(
+                ReservationRow(
+                    reservationId = "cancelled",
+                    entrantName = "Sam Patel",
+                    campsiteName = "Hinton Ridge Campground",
+                    checkIn = "2027-06-04",
+                    checkOut = "2027-06-06",
+                    groupSize = 4,
+                    status = ReservationStatus.CANCELLED,
+                    statusLabel = "cancelled Apr 22",
+                ),
+                ReservationRow(
+                    reservationId = "rejected",
+                    entrantName = "Sam Patel",
+                    campsiteName = "Hinton Ridge Campground",
+                    checkIn = "2027-04-20",
+                    checkOut = "2027-04-22",
+                    groupSize = 4,
+                    status = ReservationStatus.REJECTED,
+                    statusLabel = "rejected Apr 20",
+                ),
+            ),
+            controller.cancelledRows,
+        )
+        assertEquals("Jun 4 – Jun 6, 2027", controller.cancelledRows.first().datesText)
+        assertEquals(listOf("upcoming"), controller.activeRows.map { it.reservationId })
+        assertEquals(listOf("completed"), controller.pastRows.map { it.reservationId })
+        assertFalse(controller.isLoading)
+        assertFalse(controller.loadFailed)
+    }
+
+    @Test
+    fun fetchOwnerReservations_withUnsortedCancellations_sortsNewestStatusChangeFirst() {
+        val controller = controllerWith(
+            cancelledReservation("april20", "R-20301", "2027-04-20T16:00:00Z"),
+            cancelledReservation("april25", "R-20302", "2027-04-25T16:00:00Z")
+                .copy(status = ReservationStatus.REJECTED, rejectionReason = "Trail closed"),
+            cancelledReservation("april22", "R-20303", "2027-04-22T16:00:00Z"),
+        )
+
+        assertEquals(listOf("april25", "april22", "april20"), controller.cancelledIds())
+    }
+
+    @Test
+    fun fetchOwnerReservations_withSameStatusChangeTime_sortsByReservationNumber() {
+        val controller = controllerWith(
+            cancelledReservation("second", "R-20418", "2027-04-22T18:30:00Z"),
+            cancelledReservation("first", "R-20417", "2027-04-22T18:30:00Z"),
+        )
+
+        assertEquals(listOf("first", "second"), controller.cancelledIds())
+    }
+
+    @Test
+    fun fetchOwnerReservations_withAnotherOwnersCancellation_leavesItOutOfCancelled() {
+        val controller = controllerWith(
+            cancelledReservation("mine", "R-20417", "2027-04-22T18:30:00Z"),
+            cancelledReservation("theirs", "R-20418", "2027-04-23T18:30:00Z").copy(ownerId = "owner-2"),
+        )
+
+        assertEquals(listOf("mine"), controller.cancelledIds())
+    }
+
+    @Test
+    fun fetchOwnerReservations_afterEntrantIsRenamed_showsTheNewNameInCancelled() = runBlocking {
+        val controller = controllerWith(cancelledReservation("r1", "R-20417", "2027-04-22T18:30:00Z"))
+        controller.fetchOwnerReservations(today, edmonton)
+        assertEquals("Sam Patel", controller.cancelledRows.single().entrantName)
+
+        profiles.saveProfile(UserProfile(id = "sam", name = "Samira Patel"))
+        controller.fetchOwnerReservations(today, edmonton)
+
+        assertEquals("Samira Patel", controller.cancelledRows.single().entrantName)
+    }
+
+    @Test
+    fun fetchOwnerReservations_withMissingProfile_showsDeletedUserInCancelled() = runBlocking {
+        val controller = controllerWith(
+            cancelledReservation("r1", "R-20417", "2027-04-22T18:30:00Z").copy(userId = "gone"),
+        )
+        controller.fetchOwnerReservations(today, edmonton)
+
+        assertEquals("Deleted user", controller.cancelledRows.single().entrantName)
+    }
+
+    @Test
+    fun fetchOwnerReservations_withNoCancelledOrRejected_leavesCancelledEmpty() = runBlocking {
+        val controller = controllerWith(reservation("upcoming"), pastReservation("completed"))
+        controller.fetchOwnerReservations(today, edmonton)
+
+        assertTrue(controller.cancelledRows.isEmpty())
+        assertFalse(controller.isLoading)
+        assertFalse(controller.loadFailed)
+    }
+
+    @Test
+    fun fetchOwnerReservations_whenTheRepositoryFails_emptiesTheCancelledList() = runBlocking {
+        var offline = false
+        val fake = FakeReservationRepository(
+            listOf(cancelledReservation("r1", "R-20417", "2027-04-22T18:30:00Z")),
+        )
+        val repository = object : ReservationRepository by fake {
+            override suspend fun getReservationsForOwner(ownerId: String): List<Reservation> =
+                if (offline) throw Exception("offline") else fake.getReservationsForOwner(ownerId)
+        }
+        val controller = ReservationController(repository, profiles, "owner-1")
+        controller.fetchOwnerReservations(today, edmonton)
+        assertEquals(1, controller.cancelledRows.size)
+
+        offline = true
+        controller.fetchOwnerReservations(today, edmonton)
+
+        assertTrue(controller.loadFailed)
+        assertFalse(controller.isLoading)
+        assertTrue(controller.cancelledRows.isEmpty())
     }
 }
