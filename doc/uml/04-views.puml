@@ -77,13 +77,13 @@ package "Other screens (collaborators on the CRC cards)" {
   class OwnerReservationDetailsScreen <<Composable>>
   class BrowseCampsitesScreen <<Composable>>
   class ProfileDetailsScreen <<Composable>>
+  class ImageDetailsScreen <<Composable>>
 }
 
 package "Planned screens" {
   class MessagesScreen <<planned>> #EEEEEE;line:999999;line.dashed;text:777777
   class SendNotificationScreen <<planned>> #EEEEEE;line:999999;line.dashed;text:777777
   class BrowseProfilesScreen <<planned>> #EEEEEE;line:999999;line.dashed;text:777777
-  class ProfileDetailsScreen <<planned>> #EEEEEE;line:999999;line.dashed;text:777777
   class BrowseImagesScreen <<planned>> #EEEEEE;line:999999;line.dashed;text:777777
   class LogsScreen <<planned>> #EEEEEE;line:999999;line.dashed;text:777777
   class MessageLogConversationScreen <<planned>> #EEEEEE;line:999999;line.dashed;text:777777
@@ -151,6 +151,8 @@ OwnerReservationDetailsScreen ..> OwnerReservationDetailsController
 BrowseCampsitesScreen ..> AdminController
 BrowseProfilesScreen ..> AdminController
 ProfileDetailsScreen ..> AdminController
+BrowseImagesScreen ..> AdminController
+ImageDetailsScreen ..> AdminController
 LogsScreen ..> AdminController
 MessageLogConversationScreen ..> AdminController
 MessagesScreen ..> MessageController
@@ -179,6 +181,7 @@ ReserveScreen --> ReservationConfirmationDialog : after Reserve
 AdminHomeScreen --> BrowseCampsitesScreen
 AdminHomeScreen --> BrowseProfilesScreen
 AdminHomeScreen --> BrowseImagesScreen
+BrowseImagesScreen --> ImageDetailsScreen
 AdminHomeScreen --> LogsScreen
 BrowseProfilesScreen --> ProfileDetailsScreen
 LogsScreen --> MessageLogConversationScreen
@@ -229,5 +232,10 @@ end note
 note bottom of ProfileDetailsScreen
   Remove Owner (A05) opens a confirmation dialog with optional
   reason (A06, US 03.07.01) and removes via AdminController.
+end note
+
+note bottom of ImageDetailsScreen
+  Remove opens a confirmation dialog (A08, US 03.03.01)
+  over this screen and removes via AdminController.
 end note
 @enduml

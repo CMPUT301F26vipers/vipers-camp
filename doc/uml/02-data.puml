@@ -28,6 +28,7 @@ package "domain.repository" {
     suspend setPhoto(id: String, newImage: ImageAsset?, oldImageId: String?): String?
     suspend deleteProfile(id: String, imageId: String?)
     suspend getDisplayName(id: String): String
+    suspend clearImageIfMatches(id: String, imageId: String)
   }
 
   interface CampsiteRepository {
@@ -39,6 +40,7 @@ package "domain.repository" {
     suspend getAllCampsites(): List<Campsite>
     suspend getAvailability(campsiteId: String): AvailabilityCalendar
     suspend saveAvailability(calendar: AvailabilityCalendar)
+    suspend clearImageIfMatches(campsiteId: String, imageId: String)
   }
 
   interface LotteryRepository {
@@ -95,6 +97,12 @@ package "domain.repository" {
     suspend deleteImage(id: String)
   }
 
+  interface RatingRepository {
+    suspend getRating(campsiteId: String, userId: String): Rating?
+    suspend rateCampsite(campsiteId: String, userId: String, stars: Int): Rating
+    suspend getRatingsForCampsite(campsiteId: String): List<Rating>
+  }
+
   interface InboxListener {
     onInboxChanged(items: List<Notification>)
     onInboxError()
@@ -149,6 +157,9 @@ package "data.firestore" {
   class FirestoreNotificationRepository {
     db: FirebaseFirestore
   }
+  class FirestoreRatingRepository {
+    db: FirebaseFirestore
+  }
 }
 
 package "data.fake" {
@@ -158,6 +169,7 @@ package "data.fake" {
   }
   class FakeCampsiteRepository {
     initial: List<Campsite>
+    images: ImageRepository?
   }
   class FakeLotteryRepository {
     initialLotteries: List<Lottery>
@@ -172,20 +184,27 @@ package "data.fake" {
   class FakeNotificationRepository {
     initial: List<Notification>
   }
+  class FakeRatingRepository {
+    campsiteRepository: FakeCampsiteRepository?
+    initial: List<Rating>
+  }
 }
 
 FirestoreProfileRepository ..|> ProfileRepository
 FakeProfileRepository ..> ImageRepository : saves and deletes photos
 FirestoreCampsiteRepository ..|> CampsiteRepository
+FakeCampsiteRepository ..> ImageRepository : clears and deletes photos
 FirestoreLotteryRepository ..|> LotteryRepository
 FirestoreReservationRepository ..|> ReservationRepository
 FirestoreNotificationRepository ..|> NotificationRepository
+FirestoreRatingRepository ..|> RatingRepository
 
 FakeProfileRepository ..|> ProfileRepository
 FakeCampsiteRepository ..|> CampsiteRepository
 FakeLotteryRepository ..|> LotteryRepository
 FakeReservationRepository ..|> ReservationRepository
 FakeNotificationRepository ..|> NotificationRepository
+FakeRatingRepository ..|> RatingRepository
 
 LotteryRepository ..> JoinWaitingListResult
 LotteryRepository ..> DrawTransactionResult

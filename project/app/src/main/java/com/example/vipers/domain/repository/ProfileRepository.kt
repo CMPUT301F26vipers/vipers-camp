@@ -48,4 +48,11 @@ interface ProfileRepository {
      * Waiting lists and reservations use this instead of keeping their own copy of the name.
      */
     suspend fun getDisplayName(id: String): String = getProfile(id)?.name ?: "Deleted user"
+
+    /**
+     * Clears [UserProfile.imageId] on [id] only if it currently matches [imageId], and deletes the
+     * image [imageId], atomically (US 03.03.01). Preserves all other profile fields, and leaves any
+     * replacement photo untouched.
+     */
+    suspend fun clearImageIfMatches(id: String, imageId: String)
 }

@@ -8,12 +8,14 @@ package com.example.vipers
 
 import com.example.vipers.data.device.DeviceIdentityManager
 import com.example.vipers.data.fake.FakeDeviceNotifier
+import com.example.vipers.data.fake.FakeRatingRepository
 import com.example.vipers.domain.repository.CampsiteRepository
 import com.example.vipers.domain.repository.ImageRepository
 import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.MessageRepository
 import com.example.vipers.domain.repository.NotificationRepository
 import com.example.vipers.domain.repository.ProfileRepository
+import com.example.vipers.domain.repository.RatingRepository
 import com.example.vipers.domain.repository.ReservationRepository
 import com.example.vipers.domain.service.DeletionService
 import com.example.vipers.domain.service.DeviceNotifier
@@ -36,6 +38,7 @@ class AppContainer(
     val messageRepository: MessageRepository,
     val notificationRepository: NotificationRepository,
     val imageRepository: ImageRepository,
+    val ratingRepository: RatingRepository = FakeRatingRepository(),
     val deviceNotifier: DeviceNotifier = FakeDeviceNotifier(),
 ) {
     /** Who the current user is. */
@@ -50,7 +53,9 @@ class AppContainer(
     val deletionService = DeletionService(
         profileRepository, campsiteRepository, lotteryRepository, reservationRepository,
         imageRepository,
-        NotificationService(notificationRepository, campsiteRepository, profileRepository, lotteryRepository),
+        NotificationService(
+            notificationRepository, campsiteRepository, profileRepository, lotteryRepository,
+        ),
     )
 
     /** Starts the draws that are due whenever the app is opened (US 02.05.01b). */

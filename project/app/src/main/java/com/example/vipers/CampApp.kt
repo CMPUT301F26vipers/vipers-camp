@@ -14,6 +14,7 @@ import com.example.vipers.data.firestore.FirestoreLotteryRepository
 import com.example.vipers.data.firestore.FirestoreMessageRepository
 import com.example.vipers.data.firestore.FirestoreNotificationRepository
 import com.example.vipers.data.firestore.FirestoreProfileRepository
+import com.example.vipers.data.firestore.FirestoreRatingRepository
 import com.example.vipers.data.firestore.FirestoreReservationRepository
 
 /** The app's Application class. Registered in AndroidManifest.xml. */
@@ -33,6 +34,7 @@ class CampApp : Application() {
             messageRepository = FirestoreMessageRepository(),
             notificationRepository = FirestoreNotificationRepository(),
             imageRepository = FirestoreImageRepository(),
+            ratingRepository = FirestoreRatingRepository(),
             deviceNotifier = AndroidDeviceNotifier(this),
         )
         AndroidDeviceNotifier.createChannel(this)

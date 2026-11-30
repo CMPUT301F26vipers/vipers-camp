@@ -1,7 +1,7 @@
 /*
  * BrowseImagesScreen.kt
- * Displays all uploaded images in a grid for admins (US 03.06.01, mockup A07).
- * Known issues: image deletion is added in US 03.03.01.
+ * Displays all uploaded images in a grid for admins (US 03.03.01, US 03.06.01, mockup A07).
+ * Known issues: none.
  */
 package com.example.vipers.ui.admin
 
@@ -50,9 +50,7 @@ fun BrowseImagesScreen(
     controller: AdminController = viewModel(factory = AdminController.Factory)
 ) {
     LaunchedEffect(Unit) {
-        if (controller.images.isEmpty()) {
-            controller.loadImages()
-        }
+        controller.loadImages()
     }
 
     Column(

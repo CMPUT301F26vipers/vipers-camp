@@ -416,12 +416,14 @@ Each new message adds a `NEW_MESSAGE` notification to the other side's inbox
 `message_<messageId>`, it has the reservation's `campsiteId` and `reservationId` (so a tap opens
 the conversation), the title "New message" and the message `<campsite name>: <text>`.
 
-### `ratings`: `Rating`
-Document ID = **`campsiteId_userId`**, so rating again replaces the old rating. Not used by a
-repository yet (added by the rating story).
+### `ratings`: `Rating` (`RatingRepository`)
+Document ID = **`campsiteId_userId`**, so rating again replaces the old rating (US 01.13.01).
+In the same transaction, `ratingSum` and `ratingCount` on the campsite are updated (subtracting
+the old stars on updates).
 
 | Field | Type | Notes |
 |---|---|---|
+| id | string | `campsiteId_userId` |
 | campsiteId, userId | string | |
 | stars | number | 1–5 |
 
@@ -449,6 +451,10 @@ new library.
 - **Replacing or removing a photo:** save the new `imageId` (or `null`) first, then
   `deleteImage(oldId)`. Profile photos use `ProfileRepository.setPhoto` instead, which does it
   all in one batch. An image never changes once saved; a new photo gets a new ID.
+- **Admin image removal (US 03.03.01):** `CampsiteRepository.clearImageIfMatches` and
+  `ProfileRepository.clearImageIfMatches` run a Firestore transaction that clears the owner's
+  `imageId` only if it still equals the target image ID (preserving all other fields and leaving
+  concurrently replaced photos untouched) and deletes the `images` document atomically.
 - `getAllImages()` lists every image, newest first, for the admin image browser (US 03.06.01).
 
 ## Adding to a repository

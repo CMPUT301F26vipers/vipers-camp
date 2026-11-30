@@ -19,4 +19,17 @@ data class Rating(
     val campsiteId: String = "",
     val userId: String = "",
     val stars: Int = 5,
-)
+) {
+    /** Turns a [Rating] into document fields for Firestore. */
+    fun toMap(): Map<String, Any?> = mapOf(
+        "id" to id,
+        "campsiteId" to campsiteId,
+        "userId" to userId,
+        "stars" to stars,
+    )
+
+    companion object {
+        /** Document ID in Firestore: "campsiteId_userId" (US 01.13.01). */
+        fun docId(campsiteId: String, userId: String): String = "${campsiteId}_$userId"
+    }
+}

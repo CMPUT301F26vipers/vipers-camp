@@ -45,6 +45,7 @@ import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.ui.messages.messageTime
 import com.example.vipers.ui.theme.VipersTheme
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -641,5 +642,74 @@ class NavigationTest {
         assertShown("Bob Entrant")
         assert(runBlocking { profileRepo.getProfile("owner-1") == null })
         assert(runBlocking { campsiteRepo.getCampsite("camp-1")?.removed == true })
+    }
+
+    @Test
+    fun adminCanRemoveImageFromImageDetailsAndReturnToUpdatedBrowser() {
+        val sampleJpeg = FakePhotoReader.SAMPLE_JPEG
+        val campImage = ImageAsset.fromJpeg(
+            jpeg = sampleJpeg,
+            uploaderId = "owner-1",
+            ownerType = ImageAsset.OWNER_CAMPSITE,
+            ownerId = "camp-1",
+            label = "Pine Ridge Camp",
+            createdAt = 1000L,
+        ).copy(id = "img-1")
+        val profileImage = ImageAsset.fromJpeg(
+            jpeg = sampleJpeg,
+            uploaderId = "user-1",
+            ownerType = ImageAsset.OWNER_PROFILE,
+            ownerId = "user-1",
+            label = "Alice Smith",
+            createdAt = 2000L,
+        ).copy(id = "img-2")
+
+        val imageRepo = FakeImageRepository(listOf(campImage, profileImage))
+        val campsiteRepo = FakeCampsiteRepository(
+            listOf(Campsite(id = "camp-1", ownerId = "owner-1", name = "Pine Ridge Camp", imageId = "img-1")),
+            imageRepo,
+        )
+        val profileRepo = FakeProfileRepository(
+            listOf(
+                UserProfile(id = "test-device", name = "Sam Patel", isAdmin = true),
+                UserProfile(id = "user-1", name = "Alice Smith", imageId = "img-2"),
+            ),
+            imageRepo,
+        )
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CampApp
+        app.container = AppContainer(
+            deviceId = "test-device",
+            profileRepository = profileRepo,
+            campsiteRepository = campsiteRepo,
+            lotteryRepository = FakeLotteryRepository(),
+            reservationRepository = FakeReservationRepository(),
+            messageRepository = FakeMessageRepository(),
+            notificationRepository = FakeNotificationRepository(),
+            imageRepository = imageRepo,
+        )
+
+        startApp(isAdmin = true)
+        tapTab(Routes.ADMIN)
+
+        composeRule.onNodeWithText("Images").performClick()
+        assertShown("All Images")
+        assertShown("Pine Ridge Camp")
+        assertShown("Alice Smith")
+
+        // Open campsite image details and remove it
+        composeRule.onNodeWithText("Pine Ridge Camp").performClick()
+        assertShown("Image")
+        composeRule.onNodeWithTag("button_remove_image").performClick()
+        assertShown("Remove image?")
+        composeRule.onNodeWithTag("confirm_remove_image_button").performClick()
+
+        // Returns to BrowseImagesScreen and removed image no longer appears
+        assertShown("All Images")
+        composeRule.onNodeWithText("Pine Ridge Camp").assertDoesNotExist()
+        assertShown("Alice Smith")
+
+        // Campsite reference is cleared
+        assertNull(runBlocking { campsiteRepo.getCampsite("camp-1")?.imageId })
+        assertNull(runBlocking { imageRepo.getImage("img-1") })
     }
 }

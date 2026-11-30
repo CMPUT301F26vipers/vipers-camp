@@ -33,6 +33,7 @@ package "app (dependency injection)" {
     lotteryRepository: LotteryRepository
     reservationRepository: ReservationRepository
     notificationRepository: NotificationRepository
+    ratingRepository: RatingRepository
     deviceIdentityManager: DeviceIdentityManager
     lotteryDrawer: LotteryDrawer
     drawAndNotifyWorker: DrawAndNotifyWorker
@@ -114,6 +115,20 @@ package "controllers (ViewModels)" {
     isFull: Boolean
     canJoin: Boolean
     suspend fetchData(now: Long)
+  }
+
+  class RateCampsiteController <<ViewModel>> {
+    canRate: Boolean
+    existingRating: Rating?
+    selectedStars: Int
+    loading: Boolean
+    submitting: Boolean
+    loadError: String?
+    saveError: String?
+    isSubmitted: Boolean
+    suspend fetchData(today: LocalDate)
+    selectStars(stars: Int)
+    suspend saveRating(): Boolean
   }
 
   class MyCampsitesController <<ViewModel>> {
@@ -288,6 +303,10 @@ package "controllers (ViewModels)" {
     removeOwnerSuccess: Boolean
     removeOwnerFailed: Boolean
     removeOwnerError: String?
+    isRemovingImage: Boolean
+    removeImageSuccess: Boolean
+    removeImageFailed: Boolean
+    removeImageError: String?
     loadCampsites()
     loadProfiles()
     loadImages()
@@ -304,6 +323,9 @@ package "controllers (ViewModels)" {
     removeOwner(profile: UserProfile, reason: String?)
     suspend fetchRemoveOwner(profile: UserProfile, reason: String?, now: Long, today: LocalDate)
     clearOwnerRemovalState()
+    removeImage(image: ImageAsset)
+    suspend fetchRemoveImage(image: ImageAsset)
+    clearImageRemovalState()
   }
 
   class MessageController <<planned>> #EEEEEE;line:999999;line.dashed;text:777777 {
@@ -340,6 +362,7 @@ package "services" {
     suspend deleteProfile(userId: String, now: Long)
     suspend removeCampsite(campsite: Campsite, now: Long)
     suspend removeOwner(userId: String, reason: String?, now: Long, today: LocalDate)
+    suspend removeImage(image: ImageAsset)
   }
 }
 
@@ -392,6 +415,8 @@ CampsiteSearchController ..> QrScanResult
 CampsiteSearchController ..> Campsite : idFromQrLink()
 CampsiteDetailsController ..> CampsiteRepository
 CampsiteDetailsController ..> LotteryRepository
+RateCampsiteController ..> RatingRepository
+RateCampsiteController ..> ReservationRepository
 MyCampsitesController ..> CampsiteRepository
 CampsiteController ..> CampsiteRepository
 OwnerCampsiteController ..> CampsiteRepository
