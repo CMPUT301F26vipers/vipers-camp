@@ -70,6 +70,9 @@ class FakeNotificationRepository(initial: List<Notification> = emptyList()) : No
         return Subscription { listeners.remove(entry) }
     }
 
+    override suspend fun getAllNotifications(): List<Notification> =
+        notifications.values.sortedByDescending { it.createdAt }
+
     override suspend fun listUnshownOnDevice(recipientId: String): List<Notification> =
         notifications.values
             .filter { it.recipientId == recipientId && !it.shownOnDevice }

@@ -93,6 +93,12 @@ class FirestoreNotificationRepository(
         return Subscription { registration.remove() }
     }
 
+    override suspend fun getAllNotifications(): List<Notification> =
+        collection
+            .get().await()
+            .documents.map { it.toNotification() }
+            .sortedByDescending { it.createdAt }
+
     override suspend fun listUnshownOnDevice(recipientId: String): List<Notification> =
         collection
             .whereEqualTo("recipientId", recipientId)
