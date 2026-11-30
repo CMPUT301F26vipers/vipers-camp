@@ -379,7 +379,8 @@ class DeletionServiceTest {
         assertFalse(lotteries.getLottery("shared-lottery")!!.removed)
 
         // Kim gets a single CAMPSITE_REMOVED notice for sams-site (no redundant RESERVATION_CANCELLED)
-        // plus one for sams-two-sites (sams-lake); Alex gets one for sams-lake; Lee opted out
+        // plus one for sams-two-sites (sams-lake); Alex gets one for each campsite in sams-two-sites;
+        // Lee opted out
         val kimsNotices = notifications.getNotificationsFor("kim")
         assertTrue(kimsNotices.all { it.type == NotificationType.CAMPSITE_REMOVED })
         assertTrue(kimsNotices.none { it.type == NotificationType.RESERVATION_CANCELLED })
@@ -390,7 +391,10 @@ class DeletionServiceTest {
         assertTrue(kimsNotices.all { it.message.contains("Policy violation") })
 
         val alexNotices = notifications.getNotificationsFor("alex")
-        assertEquals(listOf("removed_campsite_sams-lake_alex"), alexNotices.map { it.id })
+        assertEquals(
+            setOf("removed_campsite_sams-site_alex", "removed_campsite_sams-lake_alex"),
+            alexNotices.map { it.id }.toSet(),
+        )
         assertTrue(notifications.getNotificationsFor("lee").isEmpty())
     }
 
