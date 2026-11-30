@@ -110,7 +110,10 @@ class LotteryController(
     var calendarLoadError by mutableStateOf<String?>(null)
         private set
 
-    /** True when any currently selected or invited campsite is missing a loaded availability calendar. */
+    /**
+     * True when any accepted (selected) campsite is missing a loaded availability calendar.
+     * Invited campsites aren't checked here; their nights are checked when the owner accepts.
+     */
     val hasMissingSelectedCalendars: Boolean
         get() = orderedValidationCampsiteIds().any { it !in calendarsByCampsiteId }
 
@@ -667,7 +670,10 @@ class LotteryController(
         return null
     }
 
-    /** Loads and accumulates shared open, unheld nights across all selected and invited campsites. */
+    /**
+     * Loads and accumulates shared open, unheld nights across all accepted (selected) campsites.
+     * Invited campsites are left out; their nights are checked when the owner accepts.
+     */
     fun loadSelectedRange() {
         try {
             val start = parseStrictDate(rangeStart)
