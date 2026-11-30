@@ -1,7 +1,7 @@
 /*
  * FakeRatingRepositoryTest.kt
- * Unit tests for FakeRatingRepository (US 01.13.01): saving new ratings, replacing existing
- * ratings (document ID campsiteId_userId), and updating the campsite's rating totals.
+ * Unit tests for FakeRatingRepository (US 01.13.01, US 01.13.02): saving new ratings, replacing
+ * existing ratings (document ID campsiteId_userId), saving review text, and updating totals.
  * Known issues: none.
  */
 package com.example.vipers.data
@@ -102,4 +102,123 @@ class FakeRatingRepositoryTest {
             assertTrue(e.message!!.contains("1 and 5"))
         }
     }
+
+    @Test
+    fun rateCampsite_savesReviewTextAndTimestamp() = runBlocking {
+        val repo = FakeRatingRepository()
+        val now = 1_700_000_000_000L
+
+        val rating = repo.rateCampsite(
+            campsiteId = "campsite-1",
+            userId = "user-1",
+            stars = 5,
+            reviewText = "Amazing campground with great views!",
+            now = now,
+        )
+
+        assertEquals("Amazing campground with great views!", rating.reviewText)
+        assertEquals(now, rating.createdAt)
+        assertEquals(false, rating.removed)
+
+        val retrieved = repo.getRating("campsite-1", "user-1")!!
+        assertEquals("Amazing campground with great views!", retrieved.reviewText)
+        assertEquals(now, retrieved.createdAt)
+    }
+
+    @Test
+    fun rateCampsite_updatingReplacesPreviousReviewText() = runBlocking {
+        val repo = FakeRatingRepository()
+
+        repo.rateCampsite(
+            campsiteId = "campsite-1",
+            userId = "user-1",
+            stars = 4,
+            reviewText = "Initial review",
+            now = 1000L,
+        )
+
+        val updated = repo.rateCampsite(
+            campsiteId = "campsite-1",
+            userId = "user-1",
+            stars = 5,
+            reviewText = "Updated review with more stars",
+            now = 2000L,
+        )
+
+        assertEquals("Updated review with more stars", updated.reviewText)
+        assertEquals(2000L, updated.createdAt)
+        assertEquals(5, updated.stars)
+
+        val ratings = repo.getRatingsForCampsite("campsite-1")
+        assertEquals(1, ratings.size)
+        assertEquals("Updated review with more stars", ratings[0].reviewText)
+    }
+
+    @Test
+    fun rateCampsite_trimsWhitespaceAndConvertsBlankToNull() = runBlocking {
+        val repo = FakeRatingRepository()
+
+        val rating = repo.rateCampsite(
+            campsiteId = "campsite-1",
+            userId = "user-1",
+            stars = 4,
+            reviewText = "   ",
+        )
+
+        assertNull(rating.reviewText)
+    }
+
+    @Test
+    fun rateCampsite_whenPreviouslyRemovedAndUpdatedWithoutNewReview_preservesRemoved() =
+        runBlocking {
+            val initial = Rating(
+                id = "campsite-1_user-1",
+                campsiteId = "campsite-1",
+                userId = "user-1",
+                stars = 3,
+                reviewText = "Inappropriate content",
+                createdAt = 1000L,
+                removed = true,
+            )
+            val repo = FakeRatingRepository(initial = listOf(initial))
+
+            val updated = repo.rateCampsite(
+                campsiteId = "campsite-1",
+                userId = "user-1",
+                stars = 5,
+                reviewText = null,
+                now = 2000L,
+            )
+
+            assertTrue(updated.removed)
+            assertEquals(5, updated.stars)
+            assertEquals("Inappropriate content", updated.reviewText)
+        }
+
+    @Test
+    fun rateCampsite_whenPreviouslyRemovedAndUpdatedWithNewReview_clearsRemoved() =
+        runBlocking {
+            val initial = Rating(
+                id = "campsite-1_user-1",
+                campsiteId = "campsite-1",
+                userId = "user-1",
+                stars = 3,
+                reviewText = "Inappropriate content",
+                createdAt = 1000L,
+                removed = true,
+            )
+            val repo = FakeRatingRepository(initial = listOf(initial))
+
+            val updated = repo.rateCampsite(
+                campsiteId = "campsite-1",
+                userId = "user-1",
+                stars = 4,
+                reviewText = "New genuine review",
+                now = 3000L,
+            )
+
+            org.junit.Assert.assertFalse(updated.removed)
+            assertEquals(4, updated.stars)
+            assertEquals("New genuine review", updated.reviewText)
+        }
 }

@@ -421,15 +421,23 @@ Each new message adds a `NEW_MESSAGE` notification to the other side's inbox
 the conversation), the title "New message" and the message `<campsite name>: <text>`.
 
 ### `ratings`: `Rating` (`RatingRepository`)
-Document ID = **`campsiteId_userId`**, so rating again replaces the old rating (US 01.13.01).
-In the same transaction, `ratingSum` and `ratingCount` on the campsite are updated (subtracting
-the old stars on updates).
+Document ID = **`campsiteId_userId`**, so rating again replaces the old rating (US 01.13.01) and
+review (US 01.13.02). In the same transaction, `ratingSum` and `ratingCount` on the campsite are
+updated (subtracting the old stars on updates).
+
+An entrant with a completed stay can write a short review in the same dialog as the star rating
+(US 01.13.02). Reviews show on the Campsite Details screen (mockup E05), sorted newest first, with
+author display name from `ProfileRepository.getDisplayName(userId)`, star rating, and formatted date.
+Removed reviews (`removed = true`, US 03.10.01) and ratings without review text are not shown.
 
 | Field | Type | Notes |
 |---|---|---|
 | id | string | `campsiteId_userId` |
 | campsiteId, userId | string | |
 | stars | number | 1–5 |
+| reviewText | string? | written review of the stay (US 01.13.02), `null` if none |
+| createdAt | number | ms since epoch when rating/review was saved |
+| removed | bool | soft delete for admin review removal (US 03.10.01) |
 
 ### `images`: `ImageAsset` (`ImageRepository`)
 One document per uploaded photo (US 02.01.02b). The photo itself is saved **in the document** as

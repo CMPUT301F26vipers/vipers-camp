@@ -1,19 +1,25 @@
 /*
  * CampsiteDetailsControllerTest.kt
- * Unit tests for CampsiteDetailsController (US 01.01.05, US 01.01.06): loading a campsite for an entrant,
- * finding the lottery they can join, and checking waitlist membership and join eligibility.
+ * Unit tests for CampsiteDetailsController (US 01.01.05, US 01.01.06, US 01.13.02):
+ * loading a campsite for an entrant, finding the lottery they can join, checking
+ * waitlist membership and join eligibility, and loading reviews sorted newest first.
  * Known issues: none.
  */
 package com.example.vipers.ui.campsites
 
 import com.example.vipers.data.fake.FakeCampsiteRepository
 import com.example.vipers.data.fake.FakeLotteryRepository
+import com.example.vipers.data.fake.FakeProfileRepository
+import com.example.vipers.data.fake.FakeRatingRepository
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
+import com.example.vipers.domain.model.Rating
 import com.example.vipers.domain.model.Region
+import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.CampsiteRepository
+import com.example.vipers.domain.repository.RatingRepository
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -442,4 +448,155 @@ class CampsiteDetailsControllerTest {
         assertEquals(EntryStatus.WON, withWin.userEntry?.status)
         assertEquals(listOf("early", "shared"), withWin.otherOpenLotteries.map { it.id })
     }
+
+    @Test
+    fun fetchData_loadsReviews_sortedNewestFirst() = runBlocking {
+        val r1 = Rating(
+            id = "hinton_user1",
+            campsiteId = "hinton",
+            userId = "user1",
+            stars = 4,
+            reviewText = "Older review",
+            createdAt = 1000L,
+        )
+        val r2 = Rating(
+            id = "hinton_user2",
+            campsiteId = "hinton",
+            userId = "user2",
+            stars = 5,
+            reviewText = "Newer review",
+            createdAt = 2000L,
+        )
+        val ratingRepo = FakeRatingRepository(initial = listOf(r1, r2))
+        val profileRepo = FakeProfileRepository(
+            listOf(
+                UserProfile(id = "user1", name = "Alice"),
+                UserProfile(id = "user2", name = "Bob"),
+            )
+        )
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = ratingRepo,
+            profileRepository = profileRepo,
+        )
+
+        controller.fetchData(now)
+
+        assertEquals(2, controller.reviews.size)
+        // Newest first
+        assertEquals("Newer review", controller.reviews[0].reviewText)
+        assertEquals("Bob", controller.reviews[0].authorName)
+        assertEquals(5, controller.reviews[0].stars)
+        assertEquals(2000L, controller.reviews[0].createdAt)
+
+        assertEquals("Older review", controller.reviews[1].reviewText)
+        assertEquals("Alice", controller.reviews[1].authorName)
+    }
+
+    @Test
+    fun fetchData_excludesRemovedReviewsAndRatingsWithoutText() = runBlocking {
+        val valid = Rating(
+            id = "hinton_user1",
+            campsiteId = "hinton",
+            userId = "user1",
+            stars = 5,
+            reviewText = "A wonderful campsite!",
+            createdAt = 1000L,
+            removed = false,
+        )
+        val removedReview = Rating(
+            id = "hinton_user2",
+            campsiteId = "hinton",
+            userId = "user2",
+            stars = 1,
+            reviewText = "Violated terms review",
+            createdAt = 2000L,
+            removed = true,
+        )
+        val ratingOnlyNoText = Rating(
+            id = "hinton_user3",
+            campsiteId = "hinton",
+            userId = "user3",
+            stars = 4,
+            reviewText = null,
+            createdAt = 3000L,
+            removed = false,
+        )
+        val blankTextReview = Rating(
+            id = "hinton_user4",
+            campsiteId = "hinton",
+            userId = "user4",
+            stars = 3,
+            reviewText = "   ",
+            createdAt = 4000L,
+            removed = false,
+        )
+        val ratingRepo = FakeRatingRepository(
+            initial = listOf(valid, removedReview, ratingOnlyNoText, blankTextReview)
+        )
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = ratingRepo,
+        )
+
+        controller.fetchData(now)
+
+        assertEquals(1, controller.reviews.size)
+        assertEquals("A wonderful campsite!", controller.reviews[0].reviewText)
+        assertEquals(5, controller.reviews[0].stars)
+    }
+
+    @Test
+    fun fetchData_resolvesAuthorDisplayNameViaProfileRepository() = runBlocking {
+        val rating = Rating(
+            id = "hinton_user-charlie",
+            campsiteId = "hinton",
+            userId = "user-charlie",
+            stars = 5,
+            reviewText = "Peaceful retreat.",
+            createdAt = 5000L,
+        )
+        val ratingRepo = FakeRatingRepository(initial = listOf(rating))
+        val profileRepo = FakeProfileRepository(
+            listOf(UserProfile(id = "user-charlie", name = "Charlie Brown"))
+        )
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = ratingRepo,
+            profileRepository = profileRepo,
+        )
+
+        controller.fetchData(now)
+
+        assertEquals(1, controller.reviews.size)
+        assertEquals("Charlie Brown", controller.reviews[0].authorName)
+    }
+
+    @Test
+    fun fetchData_whenRatingRepositoryThrows_keepsCampsiteAndLeavesReviewsEmpty() =
+        runBlocking {
+            val failingRatingRepo = object : RatingRepository by FakeRatingRepository() {
+                override suspend fun getRatingsForCampsite(campsiteId: String): List<Rating> {
+                    throw RuntimeException("Firestore rating error")
+                }
+            }
+            val controller = CampsiteDetailsController(
+                campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+                lotteryRepository = FakeLotteryRepository(),
+                campsiteId = "hinton",
+                ratingRepository = failingRatingRepo,
+            )
+
+            controller.fetchData(now)
+
+            assertNull(controller.error)
+            assertEquals(hinton, controller.campsite)
+            assertTrue(controller.reviews.isEmpty())
+        }
 }

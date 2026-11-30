@@ -4,7 +4,7 @@
  * tapping a search result on Home: all its details, the lottery they can join with its registration
  * deadline, and an action to join the waiting list. A winner's Reserve button opens the Reserve
  * screen (US 01.04.01). Entrants with a completed stay can rate the campsite (mockup E09,
- * US 01.13.01). CampsiteDetailsController loads the data.
+ * US 01.13.01) and post a review (US 01.13.02). CampsiteDetailsController loads the data.
  * Known issues: none.
  */
 package com.example.vipers.ui.campsites
@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,9 @@ import com.example.vipers.ui.theme.GreenFill
 import com.example.vipers.ui.theme.Primary
 import com.example.vipers.ui.theme.TextMain
 import com.example.vipers.ui.theme.TextMuted
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * The Campsite Details screen (mockups E05, E05b): the campsite's photo, name, location, guests,
@@ -161,6 +165,8 @@ fun CampsiteDetailsScreen(
                 CampsiteDetails(campsite, showSummary = false)
                 CampsiteMapButton(campsite, Modifier.fillMaxWidth())
 
+                ReviewsSection(reviews = controller.reviews)
+
                 if (showRateDialog) {
                     RateCampsiteDialog(
                         campsiteName = campsite.name,
@@ -174,6 +180,104 @@ fun CampsiteDetailsScreen(
             }
         }
     }
+}
+
+/**
+ * Displays the list of entrant reviews for this campsite (mockup E05, US 01.13.02).
+ * Shows author name, star rating, formatted date, and review text.
+ */
+@Composable
+private fun ReviewsSection(reviews: List<CampsiteReviewItem>) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reviews_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Reviews",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.testTag("reviews_section_title"),
+        )
+
+        if (reviews.isEmpty()) {
+            Text(
+                text = "No reviews yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextMuted,
+                modifier = Modifier
+                    .padding(vertical = 4.dp)
+                    .testTag("no_reviews_text"),
+            )
+        } else {
+            for (review in reviews) {
+                ReviewCard(review)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewCard(review: CampsiteReviewItem) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(8.dp),
+            )
+            .padding(12.dp)
+            .testTag("review_item_${review.id}"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = review.authorName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("review_author"),
+                )
+                Text(
+                    text = "★ ${review.stars}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFF5A623),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("review_stars"),
+                )
+            }
+            if (review.createdAt > 0L) {
+                Text(
+                    text = formatReviewDate(review.createdAt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    modifier = Modifier.testTag("review_date"),
+                )
+            }
+        }
+
+        Text(
+            text = review.reviewText,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.testTag("review_text"),
+        )
+    }
+}
+
+/** Formats a timestamp in ms to "MMM d, yyyy" format. */
+internal fun formatReviewDate(timestamp: Long): String {
+    if (timestamp <= 0L) return ""
+    val date = Date(timestamp)
+    return SimpleDateFormat("MMM d, yyyy", Locale.US).format(date)
 }
 
 /** The rating as on mockup E05, e.g. "★ 4.5 (12)", or "No ratings yet". */
