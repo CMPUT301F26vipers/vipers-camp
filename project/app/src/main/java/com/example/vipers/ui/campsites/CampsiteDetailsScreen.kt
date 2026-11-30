@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,10 +21,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,6 +69,7 @@ import java.util.Locale
  * @param onBack Called when pressing back; Home keeps its search text.
  * @param onJoinClick Called when tapping the join action; navigates to the lottery details screen.
  * @param onReserve Called with the won lottery's ID when tapping Reserve (US 01.04.01).
+ * @param isAdmin True if viewed by an admin, enabling review removal (US 03.10.01).
  * @param controller ViewModel that loads the campsite and its active lottery.
  * @param rateController ViewModel that manages rating eligibility and submission (US 01.13.01).
  */
@@ -75,12 +79,14 @@ fun CampsiteDetailsScreen(
     onBack: () -> Unit,
     onJoinClick: (String) -> Unit = {},
     onReserve: (String) -> Unit = {},
+    isAdmin: Boolean = false,
     controller: CampsiteDetailsController =
         viewModel(factory = CampsiteDetailsController.factory(campsiteId)),
     rateController: RateCampsiteController =
         viewModel(factory = RateCampsiteController.factory(campsiteId)),
 ) {
     var showRateDialog by remember { mutableStateOf(false) }
+    var reviewToRemove by remember { mutableStateOf<CampsiteReviewItem?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -158,7 +164,57 @@ fun CampsiteDetailsScreen(
                 CampsiteDetails(campsite, showSummary = false)
                 CampsiteMapButton(campsite, Modifier.fillMaxWidth())
 
-                ReviewsSection(reviews = controller.reviews)
+                ReviewsSection(
+                    reviews = controller.reviews,
+                    isAdmin = isAdmin,
+                    onRemoveReview = { reviewToRemove = it },
+                )
+
+                if (reviewToRemove != null) {
+                    AlertDialog(
+                        onDismissRequest = { reviewToRemove = null },
+                        title = {
+                            Text(
+                                "Remove review?",
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("dialog_remove_review_title"),
+                            )
+                        },
+                        text = {
+                            Text(
+                                "Are you sure you want to remove this review?",
+                                modifier = Modifier.testTag("dialog_remove_review_text"),
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    val target = reviewToRemove
+                                    if (target != null) {
+                                        controller.removeReview(target.userId)
+                                        reviewToRemove = null
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                ),
+                                modifier = Modifier.testTag("confirm_remove_review_button"),
+                            ) {
+                                Text("Remove")
+                            }
+                        },
+                        dismissButton = {
+                            OutlinedButton(
+                                onClick = { reviewToRemove = null },
+                                modifier = Modifier.testTag("cancel_remove_review_button"),
+                            ) {
+                                Text("Cancel")
+                            }
+                        },
+                        modifier = Modifier.testTag("dialog_remove_review"),
+                    )
+                }
 
                 if (showRateDialog) {
                     RateCampsiteDialog(
@@ -180,7 +236,11 @@ fun CampsiteDetailsScreen(
  * Shows author name, star rating, formatted date, and review text.
  */
 @Composable
-private fun ReviewsSection(reviews: List<CampsiteReviewItem>) {
+private fun ReviewsSection(
+    reviews: List<CampsiteReviewItem>,
+    isAdmin: Boolean = false,
+    onRemoveReview: (CampsiteReviewItem) -> Unit = {},
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -205,14 +265,22 @@ private fun ReviewsSection(reviews: List<CampsiteReviewItem>) {
             )
         } else {
             for (review in reviews) {
-                ReviewCard(review)
+                ReviewCard(
+                    review = review,
+                    isAdmin = isAdmin,
+                    onRemove = { onRemoveReview(review) },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ReviewCard(review: CampsiteReviewItem) {
+private fun ReviewCard(
+    review: CampsiteReviewItem,
+    isAdmin: Boolean = false,
+    onRemove: () -> Unit = {},
+) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -263,6 +331,25 @@ private fun ReviewCard(review: CampsiteReviewItem) {
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.testTag("review_text"),
         )
+
+        if (isAdmin) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                Button(
+                    onClick = onRemove,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("button_remove_review_${review.userId}"),
+                ) {
+                    Text("Remove")
+                }
+            }
+        }
     }
 }
 
