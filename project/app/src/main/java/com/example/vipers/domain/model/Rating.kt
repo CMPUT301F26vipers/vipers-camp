@@ -1,7 +1,8 @@
 /*
  * Rating.kt
  * A star rating and optional review an entrant gives a campsite after staying there
- * (US 01.13.01, US 01.13.02). Stored in the Firestore "ratings" collection.
+ * (US 01.13.01, US 01.13.02, US 03.09.01, US 03.10.01).
+ * Stored in the Firestore "ratings" collection.
  * Known issues: none.
  */
 package com.example.vipers.domain.model
@@ -17,6 +18,7 @@ package com.example.vipers.domain.model
  * @property reviewText Optional written review of the stay (US 01.13.02).
  * @property createdAt Timestamp when this rating/review was saved (ms since epoch).
  * @property reviewRemoved True if this review was removed by an administrator (US 03.10.01).
+ * @property ratingRemoved True if removed by an admin (US 03.09.01).
  */
 data class Rating(
     val id: String = "",
@@ -26,13 +28,17 @@ data class Rating(
     val reviewText: String? = null,
     val createdAt: Long = 0L,
     val reviewRemoved: Boolean = false,
+    val ratingRemoved: Boolean = false,
 ) {
     /** True if this rating contains a non-empty review that has not been removed. */
     val hasVisibleReview: Boolean
-        get() = !reviewRemoved && !reviewText.isNullOrBlank()
+        get() = !ratingRemoved && !reviewRemoved && !reviewText.isNullOrBlank()
 
     /** True if this review can be removed by an administrator (US 03.10.01). */
     fun canReviewBeRemovedBy(isAdmin: Boolean): Boolean = isAdmin && hasVisibleReview
+
+    /** Whether this rating can be removed by an admin (US 03.09.01). */
+    fun canBeRemovedBy(isAdmin: Boolean): Boolean = isAdmin && !ratingRemoved
 
     /** Turns a [Rating] into document fields for Firestore. */
     fun toMap(): Map<String, Any?> = mapOf(
@@ -43,6 +49,7 @@ data class Rating(
         "reviewText" to reviewText,
         "createdAt" to createdAt,
         "reviewRemoved" to reviewRemoved,
+        "ratingRemoved" to ratingRemoved,
     )
 
     companion object {

@@ -1,8 +1,8 @@
 /*
  * CampsiteDetailsControllerTest.kt
- * Unit tests for CampsiteDetailsController (US 01.01.05, US 01.01.06, US 01.13.02):
- * loading a campsite for an entrant, finding the lottery they can join, checking
- * waitlist membership and join eligibility, and loading reviews sorted newest first.
+ * Unit tests for CampsiteDetailsController (US 01.01.05, US 01.01.06, US 01.13.02, US 03.09.01,
+ * US 03.10.01): loading a campsite for an entrant, finding the lottery they can join,
+ * waitlist eligibility, campsite reviews, and admin rating/review removal.
  * Known issues: none.
  */
 package com.example.vipers.ui.campsites
@@ -123,7 +123,8 @@ class CampsiteDetailsControllerTest {
 
     @Test
     fun fetchData_ignoresOtherCampsitesLotteries() {
-        val elsewhere = lottery("banff", "2027-04-20T09:00", "2027-05-01T15:00", campsiteId = "banff")
+        val elsewhere =
+            lottery("banff", "2027-04-20T09:00", "2027-05-01T15:00", campsiteId = "banff")
         val controller = loadedController(lotteries = listOf(elsewhere))
         assertNull(controller.activeLottery)
     }
@@ -398,6 +399,94 @@ class CampsiteDetailsControllerTest {
     }
 
     @Test
+    fun fetchData_loadsRatingsForCampsite() = runBlocking {
+        val r1 = Rating(id = "hinton_user1", campsiteId = "hinton", userId = "user1", stars = 4)
+        val r2 = Rating(id = "hinton_user2", campsiteId = "hinton", userId = "user2", stars = 5)
+        val ratingRepo = FakeRatingRepository(initial = listOf(r1, r2))
+        val profileRepo = FakeProfileRepository(
+            listOf(
+                UserProfile(id = "user1", name = "Alice"),
+                UserProfile(id = "user2", name = "Bob"),
+            )
+        )
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = ratingRepo,
+            profileRepository = profileRepo,
+        )
+
+        controller.fetchData(now)
+
+        assertEquals(2, controller.ratings.size)
+        assertEquals("user1", controller.ratings[0].userId)
+        assertEquals("Alice", controller.ratings[0].authorName)
+        assertEquals(4, controller.ratings[0].stars)
+        assertEquals("user2", controller.ratings[1].userId)
+        assertEquals("Bob", controller.ratings[1].authorName)
+        assertEquals(5, controller.ratings[1].stars)
+    }
+
+    @Test
+    fun fetchRemoveRating_success_removesRatingAndUpdatesCampsiteStats() = runBlocking {
+        val campsiteWithRatings = hinton.copy(ratingSum = 9, ratingCount = 2)
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsiteWithRatings))
+        val r1 = Rating(id = "hinton_user1", campsiteId = "hinton", userId = "user1", stars = 4)
+        val r2 = Rating(id = "hinton_user2", campsiteId = "hinton", userId = "user2", stars = 5)
+        val ratingRepo = FakeRatingRepository(
+            campsiteRepository = campsiteRepo,
+            initial = listOf(r1, r2),
+        )
+        val controller = CampsiteDetailsController(
+            campsiteRepository = campsiteRepo,
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = ratingRepo,
+        )
+
+        controller.fetchData(now)
+        assertEquals(2, controller.ratings.size)
+
+        val removed = controller.fetchRemoveRating("user1")
+        assertTrue(removed)
+        assertFalse(controller.isRemovingRating)
+        assertNull(controller.removeRatingError)
+
+        // Local ratings list is updated
+        assertEquals(1, controller.ratings.size)
+        assertEquals("user2", controller.ratings[0].userId)
+
+        // Campsite rating totals updated in transaction
+        assertEquals(5, controller.campsite?.ratingSum)
+        assertEquals(1, controller.campsite?.ratingCount)
+        assertEquals(5.0, controller.campsite?.averageRating() ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun fetchRemoveRating_failure_setsError() = runBlocking {
+        val failingRatingRepo = object : RatingRepository by FakeRatingRepository() {
+            override suspend fun removeRating(campsiteId: String, userId: String): Boolean {
+                throw RuntimeException("Network failed")
+            }
+        }
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = failingRatingRepo,
+        )
+
+        val success = controller.fetchRemoveRating("user1")
+        assertFalse(success)
+        assertFalse(controller.isRemovingRating)
+        assertEquals(
+            "Couldn't remove rating. Check your connection and try again.",
+            controller.removeRatingError,
+        )
+    }
+
+    @Test
     fun fetchData_loadsReviews_sortedNewestFirst() = runBlocking {
         val r1 = Rating(
             id = "hinton_user1",
@@ -481,8 +570,17 @@ class CampsiteDetailsControllerTest {
             createdAt = 4000L,
             reviewRemoved = false,
         )
+        val removedRating = Rating(
+            id = "hinton_user5",
+            campsiteId = "hinton",
+            userId = "user5",
+            stars = 5,
+            reviewText = "Review on removed rating",
+            createdAt = 5000L,
+            ratingRemoved = true,
+        )
         val ratingRepo = FakeRatingRepository(
-            initial = listOf(valid, removedReview, ratingOnlyNoText, blankTextReview)
+            initial = listOf(valid, removedReview, ratingOnlyNoText, blankTextReview, removedRating)
         )
         val controller = CampsiteDetailsController(
             campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
@@ -578,7 +676,10 @@ class CampsiteDetailsControllerTest {
     fun fetchData_whenRatingRepositoryThrows_keepsCampsiteAndLeavesReviewsEmpty() =
         runBlocking {
             val failingRatingRepo = object : RatingRepository by FakeRatingRepository() {
-                override suspend fun getRatingsForCampsite(campsiteId: String): List<Rating> {
+                override suspend fun getRatingsForCampsite(
+                    campsiteId: String,
+                    includeRemoved: Boolean,
+                ): List<Rating> {
                     throw RuntimeException("Rating load failed")
                 }
             }
