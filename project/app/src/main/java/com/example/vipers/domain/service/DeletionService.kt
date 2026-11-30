@@ -50,6 +50,68 @@ class DeletionService(
         now: Long = System.currentTimeMillis(),
         today: LocalDate = LocalDate.now(),
     ) {
+        deleteProfile(userId, now, today, sendCancellationNotices = true)
+    }
+
+    /**
+     * Removes a policy-violating owner [userId] (US 03.07.01): notifies affected active reservation
+     * holders and waiting-list/lottery entrants at their owned campsites with
+     * [com.example.vipers.domain.model.NotificationType.CAMPSITE_REMOVED] (and optional [reason]),
+     * cancels active reservations (keeping past stays as of [today]), removes affected lotteries
+     * and entries, removes all owned campsites, and deletes the owner's profile and photo.
+     * Preserves existing message logs and unaffected lotteries.
+     *
+     * Notifications are sent before modifying records using deterministic IDs so a failed removal
+     * can be retried safely without losing or duplicating notifications.
+     */
+    suspend fun removeOwner(
+        userId: String,
+        reason: String? = null,
+        now: Long = System.currentTimeMillis(),
+        today: LocalDate = LocalDate.now(),
+    ) {
+        profileRepository.getProfile(userId) ?: return
+
+        val ownedCampsites = campsiteRepository.getCampsitesByOwner(userId)
+        val ownedIds = ownedCampsites.map { it.id }.toSet()
+        val ownerReservations = reservationRepository.getReservationsForOwner(userId)
+
+        for (campsite in ownedCampsites) {
+            val reservationHolders = ownerReservations
+                .filter { it.campsiteId == campsite.id && it.isActive(today) && it.userId != userId }
+                .map { it.userId }
+
+            val lotteryEntrants = lotteryRepository.getLotteriesForCampsite(campsite.id)
+                .filter { lottery ->
+                    lottery.ownerId == userId &&
+                        lottery.campsiteIds.all { cid ->
+                            cid in ownedIds || campsiteRepository.getCampsite(cid)?.removed != false
+                        }
+                }
+                .flatMap { lottery ->
+                    lotteryRepository.getEntries(lottery.id)
+                        .filter { it.status in STILL_IN_LOTTERY && it.userId != userId }
+                        .map { it.userId }
+                }
+
+            val affectedUserIds = (reservationHolders + lotteryEntrants).distinct()
+            notificationService.sendCampsiteRemovedNotices(
+                campsite = campsite,
+                recipientIds = affectedUserIds,
+                reason = reason,
+                now = now,
+            )
+        }
+
+        deleteProfile(userId, now, today, sendCancellationNotices = false)
+    }
+
+    private suspend fun deleteProfile(
+        userId: String,
+        now: Long,
+        today: LocalDate,
+        sendCancellationNotices: Boolean,
+    ) {
         val profile = profileRepository.getProfile(userId) ?: return
 
         for (entry in lotteryRepository.getEntriesForUser(userId)) {
@@ -66,7 +128,7 @@ class DeletionService(
             }
         }
         for (campsite in campsiteRepository.getCampsitesByOwner(userId)) {
-            removeCampsite(campsite, now, today)
+            removeCampsite(campsite, now, today, sendCancellationNotices)
         }
 
         profileRepository.deleteProfile(userId, profile.imageId)
@@ -84,10 +146,23 @@ class DeletionService(
         now: Long = System.currentTimeMillis(),
         today: LocalDate = LocalDate.now(),
     ) {
+        removeCampsite(campsite, now, today, sendCancellationNotices = true)
+    }
+
+    private suspend fun removeCampsite(
+        campsite: Campsite,
+        now: Long,
+        today: LocalDate,
+        sendCancellationNotices: Boolean,
+    ) {
         val active = reservationRepository.getReservationsForOwner(campsite.ownerId).filter {
             it.campsiteId == campsite.id && it.isActive(today)
         }
-        val wantsNotices = notificationService.optedIn(active.map { it.userId }).toSet()
+        val wantsNotices = if (sendCancellationNotices) {
+            notificationService.optedIn(active.map { it.userId }).toSet()
+        } else {
+            emptySet()
+        }
         for (reservation in active) {
             reservationRepository.changeStatus(
                 reservation.id,

@@ -22,6 +22,7 @@ import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.ImageAsset
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
+import com.example.vipers.domain.model.NotificationType
 import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.model.UserProfile
@@ -350,5 +351,74 @@ class DeletionServiceTest {
         // Kim is only told about the stay that was still coming up
         val kimsNotices = notifications.getNotificationsFor("kim")
         assertEquals(listOf("cancelled_$kimsBooking"), kimsNotices.map { it.id })
+    }
+
+    @Test
+    fun removeOwner_removesProfileAndCampsitesAndNotifiesAffectedEntrantsOnce() = runBlocking {
+        // Kim has both an active reservation at sams-site and a WON entry in sams-lottery
+        // Alex is also on sams-two-sites waiting list; Lee opted out of notifications
+        lotteries.seedEntry(entry("sams-two-sites", "alex", EntryStatus.WAITING))
+
+        service.removeOwner("sam", reason = "Policy violation", now = now, today = today)
+
+        // Owner profile and owned campsites are removed
+        assertNull(profiles.getProfile("sam"))
+        assertTrue(campsites.getCampsitesByOwner("sam").isEmpty())
+        assertTrue(campsites.getCampsite("sams-site")!!.removed)
+        assertTrue(campsites.getCampsite("sams-lake")!!.removed)
+        assertTrue(lotteries.getLottery("sams-lottery")!!.removed)
+        assertTrue(lotteries.getLottery("sams-two-sites")!!.removed)
+
+        // Active reservations cancelled; past stay and other owner's lottery preserved
+        assertEquals(ReservationStatus.CANCELLED, reservations.getReservation(kimsBooking)!!.status)
+        assertEquals(ReservationStatus.CANCELLED, reservations.getReservation(leesBooking)!!.status)
+        assertEquals(ReservationStatus.CONFIRMED, reservations.getReservation(kimsPastStay)!!.status)
+        assertFalse(lotteries.getLottery("shared-lottery")!!.removed)
+
+        // Kim gets a single CAMPSITE_REMOVED notice for sams-site (no redundant RESERVATION_CANCELLED)
+        // plus one for sams-two-sites (sams-lake); Alex gets one for sams-lake; Lee opted out
+        val kimsNotices = notifications.getNotificationsFor("kim")
+        assertTrue(kimsNotices.all { it.type == NotificationType.CAMPSITE_REMOVED })
+        assertTrue(kimsNotices.none { it.type == NotificationType.RESERVATION_CANCELLED })
+        assertEquals(
+            setOf("removed_campsite_sams-site_kim", "removed_campsite_sams-lake_kim"),
+            kimsNotices.map { it.id }.toSet(),
+        )
+        assertTrue(kimsNotices.all { it.message.contains("Policy violation") })
+
+        val alexNotices = notifications.getNotificationsFor("alex")
+        assertEquals(listOf("removed_campsite_sams-lake_alex"), alexNotices.map { it.id })
+        assertTrue(notifications.getNotificationsFor("lee").isEmpty())
+    }
+
+    @Test
+    fun removeOwner_whenDeletionFailsMidway_retryCompletesWithoutLosingOrDuplicatingNotices() = runBlocking {
+        var failOnce = true
+        val flaky = object : LotteryRepository by lotteries {
+            override suspend fun removeLottery(id: String) {
+                if (failOnce) {
+                    failOnce = false
+                    throw IOException("offline")
+                }
+                lotteries.removeLottery(id)
+            }
+        }
+        val flakyService = serviceWith(lotteryRepository = flaky)
+
+        try {
+            flakyService.removeOwner("sam", reason = "Violation", now = now, today = today)
+            fail("expected IOException")
+        } catch (_: IOException) {
+            // expected
+        }
+        assertNotNull(profiles.getProfile("sam"))
+
+        flakyService.removeOwner("sam", reason = "Violation", now = now, today = today)
+
+        assertNull(profiles.getProfile("sam"))
+        assertEquals(
+            listOf("removed_campsite_sams-site_kim", "removed_campsite_sams-lake_kim"),
+            notifications.getNotificationsFor("kim").map { it.id }.sorted().reversed(),
+        )
     }
 }
