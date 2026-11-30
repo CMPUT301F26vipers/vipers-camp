@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.vipers.AppContainer
 import com.example.vipers.CampApp
@@ -32,13 +33,19 @@ import com.example.vipers.data.fake.FakeProfileRepository
 import com.example.vipers.data.fake.FakeReservationRepository
 import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.model.Campsite
+import com.example.vipers.domain.model.EntryStatus
+import com.example.vipers.domain.model.Lottery
+import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.domain.model.Region
+import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.model.UserProfile
+import com.example.vipers.domain.repository.ReserveResult
 import com.example.vipers.ui.navigation.AppNavigation
 import com.example.vipers.ui.navigation.Routes
 import com.example.vipers.ui.theme.VipersTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.time.LocalDate
@@ -180,6 +187,66 @@ class SetAvailableNightsTest {
         tapNight(night(12))
         assertNight(night(12), "Booked")
         assertMessage("This night is booked. Reject the reservation first to close it.")
+    }
+
+    @Test
+    fun resumingShowsBookingsAndReleasesWithoutLosingTheMonthOrDraft() {
+        val cancelledNight = night(10)
+        val rejectedNight = night(11)
+        val draftNight = night(12)
+        val offered = listOf(cancelledNight, rejectedNight)
+        val campsites = openScreen(AvailabilityCalendar("hinton", openNights = offered))
+        val lottery = Lottery(
+            id = "lottery", campsiteIds = listOf("hinton"), nightsOffered = offered,
+            bookingStart = 1_000, bookingEnd = 5_000, drawnAt = 900,
+        )
+        val entries = listOf("sam", "jo").map { user ->
+            LotteryEntry(
+                id = LotteryEntry.idFor(lottery.id, user), lotteryId = lottery.id,
+                userId = user, status = EntryStatus.WON,
+            )
+        }
+        val reservations = FakeReservationRepository(
+            campsiteRepository = campsites,
+            lotteryRepository = FakeLotteryRepository(listOf(lottery), entries),
+        )
+        showNextMonth()
+        tapNight(cancelledNight)
+        tapNight(draftNight)
+        assertNight(cancelledNight, "Closed")
+
+        val scenario = composeRule.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.STARTED)
+        val (cancelled, rejected) = runBlocking {
+            entries.zip(offered).map { (entry, date) ->
+                val result = reservations.createReservation(
+                    lottery.id, "hinton", entry.userId, listOf(date), groupSize = 1,
+                    rulesAcceptedAt = 1_900, now = 2_000,
+                ) as ReserveResult.Success
+                result.reservation.id
+            }
+        }
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        assertNight(cancelledNight, "Booked")
+        assertNight(rejectedNight, "Booked")
+        assertNight(draftNight, "Available")
+
+        scenario.moveToState(Lifecycle.State.STARTED)
+        assertTrue(runBlocking {
+            reservations.changeStatus(cancelled, ReservationStatus.CANCELLED, now = 3_000)
+        })
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        assertNight(cancelledNight, "Available")
+        assertNight(rejectedNight, "Booked")
+
+        scenario.moveToState(Lifecycle.State.STARTED)
+        assertTrue(runBlocking { reservations.rejectTransaction(rejected, "Flooding", now = 4_000) })
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        assertNight(cancelledNight, "Available")
+        assertNight(rejectedNight, "Available")
+        assertNight(draftNight, "Available")
+        tapNight(rejectedNight)
+        assertNight(rejectedNight, "Closed")
     }
 
     @Test

@@ -9,6 +9,7 @@ package com.example.vipers.ui.campsites
 import com.example.vipers.data.fake.FakeCampsiteRepository
 import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.repository.CampsiteRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -61,6 +62,108 @@ class AvailabilityControllerTest {
             AvailabilityController(FakeCampsiteRepository(), "new").also { it.fetchData(today) }
         }
         assertEquals(emptyList<String>(), controller.calendar?.openNights)
+    }
+
+    @Test
+    fun fetchData_refreshesBookedNightsAndPreservesTheMonthAndDraft() = runBlocking {
+        val repository = repositoryWith(saved)
+        val controller = loadedController(repository)
+        val newBooking = "2027-05-02"
+        val draftNight = "2027-05-08"
+        controller.showNextMonth()
+        controller.onNightTap(newBooking, today)
+        controller.onNightTap(draftNight, today)
+
+        repository.saveAvailability(saved.copy(heldNights = saved.heldNights + newBooking))
+        controller.fetchData(today)
+        assertTrue(controller.calendar!!.isHeld(newBooking))
+        assertTrue(controller.calendar!!.isOpen(newBooking))
+
+        repository.saveAvailability(saved)
+        controller.fetchData(today)
+        assertFalse(controller.calendar!!.isHeld(newBooking))
+        assertTrue(controller.calendar!!.isFree(newBooking))
+        assertTrue(controller.calendar!!.isOpen(draftNight))
+        assertEquals(YearMonth.of(2027, 5), controller.month)
+    }
+
+    @Test
+    fun fetchData_offlineRefreshKeepsTheDraftVisible() = runBlocking {
+        val backing = repositoryWith(saved)
+        var offline = false
+        val repository = object : CampsiteRepository by backing {
+            override suspend fun getAvailability(campsiteId: String): AvailabilityCalendar {
+                if (offline) throw IllegalStateException("offline")
+                return backing.getAvailability(campsiteId)
+            }
+        }
+        val controller = loadedController(repository)
+        controller.onNightTap("2027-05-08", today)
+        val draft = controller.calendar
+        offline = true
+
+        controller.fetchData(today)
+
+        assertEquals(draft, controller.calendar)
+        assertNull(controller.error)
+        assertFalse(controller.loading)
+    }
+
+    @Test
+    fun fetchData_anOlderResponseCannotOverwriteTheLatestBookingStateOrDraft() = runBlocking {
+        val backing = repositoryWith(saved)
+        val older = CompletableDeferred<AvailabilityCalendar>()
+        var pauseNextRead = false
+        val repository = object : CampsiteRepository by backing {
+            override suspend fun getAvailability(campsiteId: String): AvailabilityCalendar {
+                if (pauseNextRead) {
+                    pauseNextRead = false
+                    return older.await()
+                }
+                return backing.getAvailability(campsiteId)
+            }
+        }
+        val controller = loadedController(repository)
+        pauseNextRead = true
+        val running = launch { controller.fetchData(today) }
+        yield()
+
+        backing.saveAvailability(saved.copy(heldNights = emptyList()))
+        controller.fetchData(today)
+        controller.onNightTap("2027-05-01", today)
+        older.complete(saved)
+        running.join()
+
+        assertFalse(controller.calendar!!.isHeld("2027-05-01"))
+        assertFalse(controller.calendar!!.isOpen("2027-05-01"))
+    }
+
+    @Test
+    fun fetchData_requestedDuringSaveRunsAfterTheWrite() = runBlocking {
+        val backing = repositoryWith(saved)
+        val writeStarted = CompletableDeferred<Unit>()
+        val finishWrite = CompletableDeferred<Unit>()
+        val repository = object : CampsiteRepository by backing {
+            override suspend fun saveAvailability(calendar: AvailabilityCalendar) {
+                backing.saveAvailability(calendar)
+                writeStarted.complete(Unit)
+                finishWrite.await()
+            }
+        }
+        val controller = loadedController(repository)
+        controller.onNightTap("2027-05-08", today)
+        val saving = launch { controller.saveCalendar() }
+        writeStarted.await()
+
+        val latest = backing.getAvailability("hinton").copy(heldNights = emptyList())
+        backing.saveAvailability(latest)
+        controller.fetchData(today)
+        assertTrue(controller.calendar!!.isHeld("2027-05-01"))
+        finishWrite.complete(Unit)
+        saving.join()
+
+        assertEquals(latest, controller.calendar)
+        assertFalse(controller.saving)
     }
 
     @Test

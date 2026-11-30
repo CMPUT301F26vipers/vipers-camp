@@ -20,6 +20,8 @@ import com.example.vipers.CampApp
 import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.repository.CampsiteRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
@@ -69,28 +71,53 @@ class AvailabilityController(
     var error by mutableStateOf<String?>(null)
         private set
 
-    /** Loads the calendar in the background. The screen calls this when it opens. */
+    private var activeLoad: Any? = null
+    private var refreshAfterSave = false
+
+    /** Loads or refreshes the calendar in the background when the screen resumes. */
     fun loadData() {
         viewModelScope.launch { fetchData() }
     }
 
     /**
-     * Gets the calendar from the repository and shows the month of [today]. [loadData] runs this
-     * in the background; unit tests call it directly and pass their own [today].
+     * Loads the calendar and shows the month of [today] on the first visit. Later reads refresh
+     * booked nights while keeping the displayed month and the owner's unsaved edits.
      */
     suspend fun fetchData(today: LocalDate = LocalDate.now()) {
-        loading = true
-        error = null
+        if (saving) {
+            refreshAfterSave = true
+            return
+        }
+        val request = Any()
+        activeLoad = request
+        if (calendar == null) {
+            loading = true
+            error = null
+        }
         try {
-            calendar = campsiteRepository.getAvailability(campsiteId)
-            month = YearMonth.from(today)
+            val latest = campsiteRepository.getAvailability(campsiteId)
+            if (activeLoad !== request) return
+            val current = calendar
+            if (current == null) {
+                calendar = latest
+                month = YearMonth.from(today)
+            } else {
+                calendar = current.copy(
+                    openNights = (current.openNights + latest.heldNights).distinct().sorted(),
+                    heldNights = latest.heldNights,
+                )
+            }
         } catch (e: CancellationException) {
-            // the load was stopped on purpose (the controller is gone), so it didn't fail
             throw e
         } catch (e: Exception) {
-            error = "Unable to load availability."
+            if (activeLoad === request && calendar == null) {
+                error = "Unable to load availability."
+            }
         } finally {
-            loading = false
+            if (activeLoad === request) {
+                activeLoad = null
+                loading = false
+            }
         }
     }
 
@@ -189,8 +216,11 @@ class AvailabilityController(
      * night the owner just closed. [save] runs this in the background; unit tests call it directly.
      */
     suspend fun saveCalendar() {
+        if (saving) return
         val edited = calendar ?: return
         saving = true
+        refreshAfterSave = activeLoad != null
+        activeLoad = null
         try {
             val latest = campsiteRepository.getAvailability(campsiteId)
             // a booked night is always open, even if the owner closed it before it was booked
@@ -205,6 +235,10 @@ class AvailabilityController(
             message = "Couldn't save. Check your connection and try again."
         } finally {
             saving = false
+            if (refreshAfterSave) {
+                refreshAfterSave = false
+                if (currentCoroutineContext().isActive) fetchData()
+            }
         }
     }
 
