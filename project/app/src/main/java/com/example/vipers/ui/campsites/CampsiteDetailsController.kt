@@ -1,8 +1,9 @@
 /*
  * CampsiteDetailsController.kt
  * The controller (a ViewModel) behind the entrant's Campsite Details screen (mockup E05,
- * US 01.01.05, US 01.01.06, US 03.09.01). It loads one campsite, finds its lottery that is open
- * for registration, tracks waitlist eligibility, and manages admin rating removal.
+ * US 01.01.05, US 01.01.06, US 01.13.02, US 03.09.01, US 03.10.01). It loads one campsite,
+ * finds its lottery that is open for registration, tracks waitlist membership, and manages
+ * campsite reviews and admin rating removal.
  * Known issues: none.
  */
 package com.example.vipers.ui.campsites
@@ -30,25 +31,44 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
+ * A review displayed on the Campsite Details screen (mockup E05, US 01.13.02).
+ *
+ * @property id The review/rating document ID ("campsiteId_userId").
+ * @property userId Device ID of the author.
+ * @property authorName The author's display name from [ProfileRepository.getDisplayName].
+ * @property stars The star rating (1 to 5).
+ * @property reviewText The written review text.
+ * @property createdAt Timestamp when the review was posted (ms since epoch).
+ */
+/**
  * A rating item displayed on Campsite Details for admins (US 03.09.01).
  *
  * @property id The rating document ID ("campsiteId_userId").
  * @property userId Device ID of the entrant who rated.
  * @property authorName The author's display name from [ProfileRepository.getDisplayName].
  * @property stars The star rating (1 to 5).
- * @property removed Whether the rating was marked removed.
+ * @property ratingRemoved Whether the rating was marked removed.
  */
 data class CampsiteRatingItem(
     val id: String = "",
     val userId: String = "",
     val authorName: String = "",
     val stars: Int = 5,
-    val removed: Boolean = false,
+    val ratingRemoved: Boolean = false,
+)
+
+data class CampsiteReviewItem(
+    val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val stars: Int = 5,
+    val reviewText: String = "",
+    val createdAt: Long = 0L,
 )
 
 /**
- * Loads one campsite, its active lottery, and its ratings for the Campsite Details screen.
- * Takes repositories in its constructor so unit tests can pass fake ones.
+ * Loads one campsite, its active lottery, and its reviews for the Campsite Details screen.
+ * Takes the repositories in its constructor so tests can pass fake ones.
  */
 class CampsiteDetailsController(
     private val campsiteRepository: CampsiteRepository,
@@ -82,6 +102,78 @@ class CampsiteDetailsController(
     /** Error message if removing a rating failed. */
     var removeRatingError by mutableStateOf<String?>(null)
         private set
+
+    /** Removes a rating given by [userId] as an administrator (US 03.09.01). */
+    fun removeRating(userId: String) {
+        viewModelScope.launch { fetchRemoveRating(userId) }
+    }
+
+    /**
+     * Removes the rating for [userId] via [ratingRepository] in a transaction,
+     * updates campsite rating totals, and refreshes the local ratings list.
+     */
+    suspend fun fetchRemoveRating(userId: String): Boolean {
+        isRemovingRating = true
+        removeRatingError = null
+        try {
+            val success = ratingRepository.removeRating(campsiteId, userId)
+            if (success) {
+                campsite = campsiteRepository.getCampsite(campsiteId)?.takeIf { !it.removed }
+                ratings = ratings.filter { it.userId != userId }
+                reviews = reviews.filter { it.userId != userId }
+            }
+            return success
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            removeRatingError = "Couldn't remove rating. Check your connection and try again."
+            return false
+        } finally {
+            isRemovingRating = false
+        }
+    }
+
+    /** The reviews for this campsite, newest first (mockup E05, US 01.13.02). */
+    var reviews by mutableStateOf<List<CampsiteReviewItem>>(emptyList())
+        private set
+
+    /** True while a review removal operation is in progress (US 03.10.01). */
+    var isRemovingReview by mutableStateOf(false)
+        private set
+
+    /** Error message if removing a review fails (US 03.10.01). */
+    var removeReviewError by mutableStateOf<String?>(null)
+        private set
+
+    /** Removes a review written by [userId] as an administrator (US 03.10.01). */
+    fun removeReview(userId: String) {
+        viewModelScope.launch { fetchRemoveReview(userId) }
+    }
+
+    /**
+     * Executes the review removal. Unit tests call this directly.
+     */
+    suspend fun fetchRemoveReview(userId: String): Boolean {
+        isRemovingReview = true
+        removeReviewError = null
+        try {
+            val success = ratingRepository.removeReview(campsiteId, userId)
+            if (success) {
+                reviews = reviews.filter { it.userId != userId }
+                return true
+            } else {
+                removeReviewError = "Couldn't remove review. Try again."
+                return false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            removeReviewError = "Couldn't remove review. Check your connection and try again."
+            return false
+        } finally {
+            isRemovingReview = false
+        }
+    }
 
     /**
      * How many spots remain on the active lottery's waiting list, or null if capacity is unlimited
@@ -134,13 +226,16 @@ class CampsiteDetailsController(
     }
 
     /**
-     * Gets the campsite, active lottery and ratings at time [now] (ms since epoch), and
-     * sets [loading] and [error].
+     * Gets the campsite and its lottery that is open at time [now] (milliseconds since 1970), and
+     * sets [loading] and [error]. If several are open, the one whose registration closes first is
+     * shown. If none are open, finds the entrant's completed draw result if available.
+     * [loadData] runs this in the background; unit tests call it directly and pass their own [now].
      */
     suspend fun fetchData(now: Long = System.currentTimeMillis()) {
         loading = true
         error = null
         try {
+            // a removed campsite counts as not found, like in search
             val found = campsiteRepository.getCampsite(campsiteId)?.takeIf { !it.removed }
             val candidateLotteries = if (found == null) {
                 emptyList()
@@ -148,6 +243,7 @@ class CampsiteDetailsController(
                 lotteryRepository.getLotteriesForCampsite(campsiteId).filter { !it.removed }
             }
 
+            // Prioritize an existing valid winning entry whose booking period is still active
             val activeWin = if (currentUserId.isNotBlank()) {
                 candidateLotteries
                     .filter { it.drawnAt != null }
@@ -206,52 +302,47 @@ class CampsiteDetailsController(
             }
             campsite = found
 
-            // Load ratings for this campsite (US 03.09.01)
-            val allRatings = ratingRepository.getRatingsForCampsite(campsiteId)
-            ratings = allRatings.map { rating ->
-                CampsiteRatingItem(
-                    id = rating.id,
-                    userId = rating.userId,
-                    authorName = profileRepository.getDisplayName(rating.userId),
-                    stars = rating.stars,
-                    removed = rating.removed,
-                )
+            // Load ratings and reviews for this campsite (US 01.13.02, US 03.09.01)
+            try {
+                val allRatings = ratingRepository.getRatingsForCampsite(campsiteId)
+                ratings = allRatings.map { rating ->
+                    CampsiteRatingItem(
+                        id = rating.id,
+                        userId = rating.userId,
+                        authorName = profileRepository.getDisplayName(rating.userId),
+                        stars = rating.stars,
+                        ratingRemoved = rating.ratingRemoved,
+                    )
+                }
+
+                val visibleRatings = allRatings
+                    .filter { it.hasVisibleReview }
+                    .sortedByDescending { it.createdAt }
+
+                reviews = visibleRatings.map { rating ->
+                    CampsiteReviewItem(
+                        id = rating.id,
+                        userId = rating.userId,
+                        authorName = profileRepository.getDisplayName(rating.userId),
+                        stars = rating.stars,
+                        reviewText = rating.reviewText.orEmpty(),
+                        createdAt = rating.createdAt,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Keep campsite details visible if loading ratings/reviews fails
+                ratings = emptyList()
+                reviews = emptyList()
             }
         } catch (e: CancellationException) {
+            // the load was stopped on purpose (the controller is gone), so it didn't fail
             throw e
         } catch (e: Exception) {
             error = "Unable to load details."
         } finally {
             loading = false
-        }
-    }
-
-    /** Removes an entrant's rating for this campsite (US 03.09.01). */
-    fun removeRating(userId: String) {
-        viewModelScope.launch { fetchRemoveRating(userId) }
-    }
-
-    /**
-     * Removes the rating for [userId] via [ratingRepository] in a transaction,
-     * updates campsite rating totals, and refreshes the local ratings list.
-     */
-    suspend fun fetchRemoveRating(userId: String): Boolean {
-        isRemovingRating = true
-        removeRatingError = null
-        try {
-            val success = ratingRepository.removeRating(campsiteId, userId)
-            if (success) {
-                campsite = campsiteRepository.getCampsite(campsiteId)?.takeIf { !it.removed }
-                ratings = ratings.filter { it.userId != userId }
-            }
-            return success
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            removeRatingError = "Couldn't remove rating. Check your connection and try again."
-            return false
-        } finally {
-            isRemovingRating = false
         }
     }
 

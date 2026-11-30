@@ -1,7 +1,8 @@
 /*
  * RatingRepository.kt
- * What the app can do with campsite ratings, without saying how they are stored
- * (Repository pattern, US 01.13.01, US 03.09.01). Stored in the Firestore "ratings" collection.
+ * What the app can do with campsite ratings and reviews, without saying how they are stored
+ * (Repository pattern, US 01.13.01, US 01.13.02, US 03.09.01, US 03.10.01).
+ * Stored in the Firestore "ratings" collection.
  * Known issues: none.
  */
 package com.example.vipers.domain.repository
@@ -15,10 +16,17 @@ interface RatingRepository {
     suspend fun getRating(campsiteId: String, userId: String): Rating?
 
     /**
-     * Saves or replaces a rating of [stars] (1–5) for [campsiteId] by [userId].
+     * Saves or replaces a rating of [stars] (1–5) and optional [reviewText] for [campsiteId]
+     * by [userId] at timestamp [now].
      * In the same transaction, updates the campsite's ratingSum and ratingCount.
      */
-    suspend fun rateCampsite(campsiteId: String, userId: String, stars: Int): Rating
+    suspend fun rateCampsite(
+        campsiteId: String,
+        userId: String,
+        stars: Int,
+        reviewText: String? = null,
+        now: Long = System.currentTimeMillis(),
+    ): Rating
 
     /**
      * Removes an entrant's rating for [campsiteId] by [userId] (US 03.09.01).
@@ -38,4 +46,10 @@ interface RatingRepository {
         campsiteId: String,
         includeRemoved: Boolean = false,
     ): List<Rating>
+
+    /**
+     * Soft-deletes a review written by [userId] on [campsiteId] (US 03.10.01).
+     * Sets `reviewRemoved = true`, leaving the star rating intact. Returns true if successful.
+     */
+    suspend fun removeReview(campsiteId: String, userId: String): Boolean
 }

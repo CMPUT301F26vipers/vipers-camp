@@ -169,6 +169,12 @@ interface LotteryRepository {
      */
     suspend fun removeLottery(id: String)
 
+    /**
+     * Detaches [campsiteId] from [lotteryId] when a campsite is removed while other active
+     * campsites remain in the lottery (including shared lotteries created by another owner).
+     */
+    suspend fun removeCampsiteFromLottery(lotteryId: String, campsiteId: String)
+
     /** Loads every entry in [lotteryId]. */
     suspend fun getEntries(lotteryId: String): List<LotteryEntry>
 

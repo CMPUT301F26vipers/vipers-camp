@@ -12,6 +12,7 @@
  */
 package com.example.vipers.domain.service
 
+import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.Message
@@ -292,6 +293,38 @@ class NotificationService(
         if (optedIn(listOf(reservation.userId)).isEmpty()) return false
         notificationRepository.saveNotification(reservation.statusNotice(now))
         return true
+    }
+
+    /**
+     * Tells each opted-in user in [recipientIds] that [campsite] was removed because its owner's
+     * account was removed by an admin (US 03.07.01), including [reason] when provided and
+     * non-blank. Uses the deterministic ID `removed_campsite_<campsiteId>_<userId>` and
+     * [NotificationRepository.addAll] so retries never create duplicate notifications.
+     */
+    suspend fun sendCampsiteRemovedNotices(
+        campsite: Campsite,
+        recipientIds: List<String>,
+        reason: String? = null,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val recipients = optedIn(recipientIds)
+        if (recipients.isEmpty()) return
+        val trimmedReason = reason?.trim()?.ifBlank { null }
+        val baseMessage = "${campsite.name} is no longer available because its owner's account was removed."
+        val fullMessage = if (trimmedReason != null) "$baseMessage Reason: $trimmedReason" else baseMessage
+        val notices = recipients.map { userId ->
+            Notification(
+                id = "removed_campsite_${campsite.id}_$userId",
+                recipientId = userId,
+                senderId = "system",
+                campsiteId = campsite.id,
+                type = NotificationType.CAMPSITE_REMOVED,
+                title = REMOVED_CAMPSITE,
+                message = fullMessage,
+                createdAt = now,
+            )
+        }
+        notificationRepository.addAll(notices)
     }
 
     /**

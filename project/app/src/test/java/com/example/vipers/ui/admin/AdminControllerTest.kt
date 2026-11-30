@@ -1,7 +1,7 @@
 /*
  * AdminControllerTest.kt
  * Unit tests for AdminController (US 03.01.01, US 03.02.01, US 03.03.01, US 03.04.01, US 03.05.01, US 03.06.01,
- * US 03.08.01, US 03.12.01).
+ * US 03.07.01, US 03.08.01, US 03.12.01).
  * Known issues: none.
  */
 package com.example.vipers.ui.admin
@@ -2316,5 +2316,135 @@ class AdminControllerTest {
         assertEquals(listOf("Is firewood provided?"), log?.messages?.map { it.text })
         assertEquals("Deleted user", log?.entrantName)
         assertEquals("Priya", log?.ownerName)
+    }
+
+    @Test
+    fun fetchRemoveOwner_successfulRemoval_updatesProfilesCampsitesAndOwnershipState() = runBlocking {
+        val owner = UserProfile(id = "owner-1", name = "Priya")
+        val other = UserProfile(id = "user-2", name = "Sam")
+        val c1 = Campsite(id = "c1", ownerId = "owner-1", name = "Priya Camp")
+        val c2 = Campsite(id = "c2", ownerId = "user-2", name = "Sam Camp")
+        val profileRepo = FakeProfileRepository(listOf(owner, other))
+        val campsiteRepo = FakeCampsiteRepository(listOf(c1, c2))
+        val deletionService = createDeletionService(profileRepo = profileRepo, campsiteRepo = campsiteRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = profileRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+        viewModel.fetchProfiles()
+        assertTrue("owner-1" in viewModel.ownerProfileIds)
+        assertEquals(2, viewModel.campsites.size)
+
+        viewModel.fetchRemoveOwner(
+            owner,
+            reason = "Policy violation",
+            now = 1_809_000_000_000L,
+            today = LocalDate.of(2027, 4, 29),
+        )
+
+        assertFalse(viewModel.isRemovingOwner)
+        assertTrue(viewModel.removeOwnerSuccess)
+        assertFalse(viewModel.removeOwnerFailed)
+        assertNull(viewModel.removeOwnerError)
+        assertNull(profileRepo.getProfile("owner-1"))
+        assertTrue(campsiteRepo.getCampsite("c1")?.removed == true)
+        assertFalse("owner-1" in viewModel.ownerProfileIds)
+        assertEquals(listOf("user-2"), viewModel.profiles.map { it.id })
+        assertEquals(listOf("c2"), viewModel.campsites.map { it.id })
+    }
+
+    @Test
+    fun fetchRemoveOwner_ownProfile_isRejectedAtControllerLevel() = runBlocking {
+        val admin = UserProfile(id = "admin-1", name = "Admin Owner", isAdmin = true)
+        val profileRepo = FakeProfileRepository(listOf(admin))
+        val campsiteRepo = FakeCampsiteRepository(listOf(Campsite(id = "c1", ownerId = "admin-1", name = "Admin Camp")))
+        val deletionService = createDeletionService(profileRepo = profileRepo, campsiteRepo = campsiteRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = profileRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+
+        viewModel.fetchRemoveOwner(admin, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertFalse(viewModel.isRemovingOwner)
+        assertFalse(viewModel.removeOwnerSuccess)
+        assertTrue(viewModel.removeOwnerFailed)
+        assertEquals("You cannot remove your own profile.", viewModel.removeOwnerError)
+        assertFalse(campsiteRepo.getCampsite("c1")!!.removed)
+    }
+
+    @Test
+    fun fetchRemoveOwner_nonOwnerProfile_isRejectedWithoutCallingDeletion() = runBlocking {
+        val entrant = UserProfile(id = "user-1", name = "Entrant")
+        val profileRepo = FakeProfileRepository(listOf(entrant))
+        var deleteCalls = 0
+        val trackingRepo = object : ProfileRepository by profileRepo {
+            override suspend fun deleteProfile(id: String, imageId: String?) {
+                deleteCalls++
+                profileRepo.deleteProfile(id, imageId)
+            }
+        }
+        val deletionService = createDeletionService(profileRepo = trackingRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = trackingRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+
+        viewModel.fetchRemoveOwner(entrant, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertEquals(0, deleteCalls)
+        assertFalse(viewModel.isRemovingOwner)
+        assertFalse(viewModel.removeOwnerSuccess)
+        assertTrue(viewModel.removeOwnerFailed)
+        assertEquals("User does not own any active campsites.", viewModel.removeOwnerError)
+    }
+
+    @Test
+    fun fetchRemoveOwner_whenServiceFails_exposesErrorAndPermitsRetry() = runBlocking {
+        val owner = UserProfile(id = "owner-1", name = "Priya")
+        val baseProfileRepo = FakeProfileRepository(listOf(owner))
+        var shouldFail = true
+        val failingProfileRepo = object : ProfileRepository by baseProfileRepo {
+            override suspend fun deleteProfile(id: String, imageId: String?) {
+                if (shouldFail) throw IllegalStateException("Firestore error")
+                baseProfileRepo.deleteProfile(id, imageId)
+            }
+        }
+        val campsiteRepo = FakeCampsiteRepository(listOf(Campsite(id = "c1", ownerId = "owner-1", name = "Camp")))
+        val deletionService = createDeletionService(profileRepo = failingProfileRepo, campsiteRepo = campsiteRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = failingProfileRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+        viewModel.fetchProfiles()
+
+        viewModel.fetchRemoveOwner(owner, reason = "Violation", now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertFalse(viewModel.isRemovingOwner)
+        assertFalse(viewModel.removeOwnerSuccess)
+        assertTrue(viewModel.removeOwnerFailed)
+        assertEquals("Unable to remove owner.", viewModel.removeOwnerError)
+
+        shouldFail = false
+        viewModel.fetchRemoveOwner(owner, reason = "Violation", now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertFalse(viewModel.isRemovingOwner)
+        assertTrue(viewModel.removeOwnerSuccess)
+        assertFalse(viewModel.removeOwnerFailed)
+        assertNull(viewModel.removeOwnerError)
+        assertTrue(viewModel.profiles.isEmpty())
+        assertTrue(viewModel.campsites.isEmpty())
     }
 }

@@ -73,7 +73,7 @@ class RemoveCampsiteRatingTest {
         campsiteId = sampleCampsite.id,
         userId = spamUserId,
         stars = 1,
-        removed = false,
+        ratingRemoved = false,
     )
 
     private val validRating = Rating(
@@ -81,7 +81,7 @@ class RemoveCampsiteRatingTest {
         campsiteId = sampleCampsite.id,
         userId = normalUserId,
         stars = 5,
-        removed = false,
+        ratingRemoved = false,
     )
 
     private val profiles = listOf(
