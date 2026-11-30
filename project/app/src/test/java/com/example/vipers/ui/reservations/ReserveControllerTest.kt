@@ -1780,4 +1780,60 @@ class ReserveControllerTest {
         assertTrue(reserved is ReserveResult.Success)
         assertEquals("jasper", (reserved as ReserveResult.Success).reservation.campsiteId)
     }
+
+    @Test
+    fun fetchData_multiCampsiteLotteryWithFirstSiteRemoved_selectsRemainingActiveSite() = runBlocking {
+        val campsites = FakeCampsiteRepository(listOf(hinton.copy(removed = true), jasper))
+        val jasperCalendar = AvailabilityCalendar(
+            campsiteId = "jasper",
+            openNights = listOf("2027-05-18", "2027-05-19"),
+        )
+        campsites.saveAvailability(jasperCalendar)
+        val lotteries = FakeLotteryRepository(listOf(lottery), listOf(entry(EntryStatus.WON)))
+        val reservations = FakeReservationRepository(campsites, lotteries)
+        val controller = ReserveController(
+            campsiteRepository = campsites,
+            lotteryRepository = lotteries,
+            userId = "user-sam",
+            lotteryId = "lot-may",
+            campsiteId = null,
+            reservationRepository = reservations,
+            lotteryDrawer = drawerFor(lotteries, campsites),
+        )
+
+        controller.fetchData(duringBooking)
+
+        assertEquals("jasper", controller.campsite?.id)
+        assertEquals(listOf("2027-05-18", "2027-05-19"), controller.freeNights)
+    }
+
+    @Test
+    fun fetchData_multiCampsiteLotteryRequestingRemovedSite_selectsSoleRemainingActiveSite() = runBlocking {
+        val campsites = FakeCampsiteRepository(listOf(hinton.copy(removed = true), jasper))
+        campsites.saveAvailability(hintonCalendar)
+        val jasperCalendar = AvailabilityCalendar(
+            campsiteId = "jasper",
+            openNights = listOf("2027-05-18", "2027-05-19"),
+        )
+        campsites.saveAvailability(jasperCalendar)
+        val lotteries = FakeLotteryRepository(listOf(lottery), listOf(entry(EntryStatus.WON)))
+        val reservations = FakeReservationRepository(campsites, lotteries)
+        val controller = ReserveController(
+            campsiteRepository = campsites,
+            lotteryRepository = lotteries,
+            userId = "user-sam",
+            lotteryId = "lot-may",
+            campsiteId = "hinton",
+            reservationRepository = reservations,
+            lotteryDrawer = drawerFor(lotteries, campsites),
+        )
+
+        controller.fetchData(duringBooking)
+
+        assertEquals("jasper", controller.campsite?.id)
+        assertEquals(listOf("jasper"), controller.availableCampsites.map { it.id })
+        assertEquals(listOf("2027-05-18", "2027-05-19"), controller.freeNights)
+        assertFalse(controller.rulesAccepted)
+        assertNull(controller.rulesAcceptedAt)
+    }
 }

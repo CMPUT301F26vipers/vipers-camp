@@ -241,6 +241,20 @@ class WaitingListControllerTest {
     }
 
     @Test
+    fun watch_showsAnErrorWhenTheLotteryIsRemoved() = runTest {
+        val repo = FakeLotteryRepository(
+            listOf(lottery.copy(removed = true)),
+            listOf(entry("sam", 1_000)),
+        )
+        val controller = controllerFor(repo)
+
+        assertFalse(controller.loading)
+        assertNull(controller.lottery)
+        assertTrue(controller.entries.isEmpty())
+        assertEquals("Lottery not found.", controller.error)
+    }
+
+    @Test
     fun watch_showsAnErrorWhenLoadingFails() = runTest {
         val failing = object : LotteryRepository by FakeLotteryRepository(listOf(lottery)) {
             override suspend fun getLottery(id: String): Lottery? = throw IllegalStateException("offline")

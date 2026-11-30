@@ -2,9 +2,10 @@
  * ReservationController.kt
  * The controller (a ViewModel) behind the lists of reservations: the entrant's My Reservations
  * (US 01.06.01) and the owner's Reservations screen. For the owner it loads the reservations at
- * their campsites once, splits them into the Active list (US 02.07.01) and the Past list of
- * completed stays (US 02.07.02), and looks up each entrant's current name.
- * Known issues: the owner's Cancelled list (US 02.07.03) is not built yet.
+ * their campsites once, splits them into the Active list (US 02.07.01), the Past list of
+ * completed stays (US 02.07.02) and the Cancelled list of cancelled and rejected reservations
+ * (US 02.07.03), and looks up each entrant's current name.
+ * Known issues: none.
  */
 package com.example.vipers.ui.reservations
 
@@ -21,14 +22,17 @@ import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.repository.ProfileRepository
 import com.example.vipers.domain.repository.ReservationRepository
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeParseException
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
  * Loads the reservation lists for this device's user: the ones they made as an entrant
  * (US 01.06.01), and the ones at their campsites as an owner, split into the tabs of the owner's
- * Reservations screen: active ones (US 02.07.01) and completed stays (US 02.07.02). The owner's
+ * Reservations screen: active ones (US 02.07.01), completed stays (US 02.07.02) and cancelled or
+ * rejected ones (US 02.07.03). The owner's
  * tabs are built from the same load, so switching tabs doesn't load again and the tabs never
  * disagree.
  * Takes the repositories in its constructor so tests can pass fake ones.
@@ -51,6 +55,13 @@ class ReservationController(
 
     /** The owner's completed stays, most recent check-out first (US 02.07.02). */
     var pastRows by mutableStateOf(emptyList<ReservationRow>())
+        private set
+
+    /**
+     * The owner's cancelled and rejected reservations, most recently cancelled or rejected first
+     * (US 02.07.03).
+     */
+    var cancelledRows by mutableStateOf(emptyList<ReservationRow>())
         private set
 
     /** True while the reservations are loading. */
@@ -90,21 +101,26 @@ class ReservationController(
         }
     }
 
-    /** Loads the owner's reservations in the background (US 02.07.01, 02.07.02). */
+    /** Loads the owner's reservations in the background (US 02.07.01, 02.07.02, 02.07.03). */
     fun loadOwnerReservations() {
         viewModelScope.launch { fetchOwnerReservations() }
     }
 
     /**
      * Gets the reservations at the owner's campsites once and fills [activeRows] with the ones
-     * active on [today] and [pastRows] with the stays completed before [today], and sets
-     * [isLoading] and [loadFailed] (US 02.07.01, 02.07.02). Reservations whose dates can't be read
-     * are left out of every list, so one bad document doesn't stop the rest from showing. If the
-     * load fails, every list is emptied.
+     * active on [today], [pastRows] with the stays completed before [today], and [cancelledRows]
+     * with the cancelled and rejected ones, newest status change first and then by reservation
+     * number, labelled with the day of the change in [zone]. Sets [isLoading] and [loadFailed]
+     * (US 02.07.01, 02.07.02, 02.07.03). Reservations whose dates can't be read are left out of
+     * every list, so one bad document doesn't stop the rest from showing. If the load fails, every
+     * list is emptied.
      * [loadOwnerReservations] runs this in the background; unit tests call it directly with a
-     * fixed date.
+     * fixed date and time zone.
      */
-    suspend fun fetchOwnerReservations(today: LocalDate = LocalDate.now()) {
+    suspend fun fetchOwnerReservations(
+        today: LocalDate = LocalDate.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ) {
         isLoading = true
         loadFailed = false
         try {
@@ -119,17 +135,25 @@ class ReservationController(
                 .sortedWith(
                     compareByDescending<Reservation> { it.checkOut }.thenByDescending { it.checkIn }
                 )
+            val cancelled = reservations
+                .filter { it.isCancelledOrRejected }
+                .sortedWith(
+                    compareByDescending<Reservation> { it.statusChangedAt }
+                        .thenBy { it.reservationNumber }
+                )
 
-            val names = (active + past).map { it.userId }.distinct()
+            val names = (active + past + cancelled).map { it.userId }.distinct()
                 .associateWith { profileRepository.getDisplayName(it) }
 
             activeRows = active.map { toRow(it, names) }
             pastRows = past.map { toRow(it, names) }
+            cancelledRows = cancelled.map { toRow(it, names, zone) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             activeRows = emptyList()
             pastRows = emptyList()
+            cancelledRows = emptyList()
             loadFailed = true
         } finally {
             isLoading = false
@@ -162,13 +186,19 @@ class ReservationController(
             false
         }
 
-    private fun toRow(reservation: Reservation, names: Map<String, String>) = ReservationRow(
+    private fun toRow(
+        reservation: Reservation,
+        names: Map<String, String>,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ) = ReservationRow(
         reservationId = reservation.id,
         entrantName = names.getValue(reservation.userId),
         campsiteName = reservation.campsiteName,
         checkIn = reservation.checkIn,
         checkOut = reservation.checkOut,
         groupSize = reservation.groupSize,
+        status = reservation.status,
+        statusLabel = reservation.statusChangeLabel(zone, Locale.US),
     )
 
     companion object {
