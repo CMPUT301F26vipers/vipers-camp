@@ -819,4 +819,55 @@ class ReserveControllerTest {
         assertEquals(EntryStatus.LOST, entries[otherLost]?.status)
         assertTrue(realNotifications.getNotificationsFor(otherLost).isEmpty())
     }
+
+    @Test
+    fun fetchData_multiCampsiteLotteryWithFirstSiteRemoved_selectsRemainingActiveSite() = runBlocking {
+        val campsites = FakeCampsiteRepository(listOf(hinton.copy(removed = true), jasper))
+        val jasperCalendar = AvailabilityCalendar(
+            campsiteId = "jasper",
+            openNights = listOf("2027-05-18", "2027-05-19"),
+        )
+        campsites.saveAvailability(jasperCalendar)
+        val lotteries = FakeLotteryRepository(listOf(lottery), listOf(entry(EntryStatus.WON)))
+        val reservations = FakeReservationRepository(campsites, lotteries)
+        val controller = ReserveController(
+            campsiteRepository = campsites,
+            lotteryRepository = lotteries,
+            userId = "user-sam",
+            lotteryId = "lot-may",
+            campsiteId = null,
+            reservationRepository = reservations,
+            lotteryDrawer = drawerFor(lotteries, campsites),
+        )
+
+        controller.fetchData(duringBooking)
+
+        assertEquals("jasper", controller.campsite?.id)
+        assertEquals(listOf("2027-05-18", "2027-05-19"), controller.freeNights)
+    }
+
+    @Test
+    fun fetchData_multiCampsiteLotteryRequestingRemovedSite_setsCampsiteNullAndCannotReserve() = runBlocking {
+        val campsites = FakeCampsiteRepository(listOf(hinton.copy(removed = true), jasper))
+        campsites.saveAvailability(hintonCalendar)
+        val lotteries = FakeLotteryRepository(listOf(lottery), listOf(entry(EntryStatus.WON)))
+        val reservations = FakeReservationRepository(campsites, lotteries)
+        val controller = ReserveController(
+            campsiteRepository = campsites,
+            lotteryRepository = lotteries,
+            userId = "user-sam",
+            lotteryId = "lot-may",
+            campsiteId = "hinton",
+            reservationRepository = reservations,
+            lotteryDrawer = drawerFor(lotteries, campsites),
+        )
+
+        controller.fetchData(duringBooking)
+
+        assertNull(controller.campsite)
+        assertTrue(controller.freeNights.isEmpty())
+        val result = controller.reserveNights(duringBooking)
+        assertTrue(result is ReserveResult.Error)
+        assertEquals("Campsite is not available.", controller.reserveError)
+    }
 }

@@ -83,6 +83,20 @@ class MyCampsitesControllerTest {
         TestCase.assertEquals(0, actualList.size)
     }
 
+    @Test
+    fun init_excludesRemovedCampsites() {
+        val myUserId = "user12"
+        val dummyData = listOf(
+            Campsite(id = "1", ownerId = myUserId, name = "Active Camp", removed = false),
+            Campsite(id = "2", ownerId = myUserId, name = "Removed Camp", removed = true),
+        )
+        val fakeRepo = FakeCampsiteRepository(initial = dummyData)
+
+        val viewModel = MyCampsitesController(fakeRepo, myUserId)
+
+        TestCase.assertEquals(listOf("1"), viewModel.campsites.map { it.id })
+    }
+
     @After
     fun tearDown() {
         // Resets the thread after tests finish

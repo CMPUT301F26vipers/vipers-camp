@@ -1,6 +1,6 @@
 /*
  * NavigationTest.kt
- * Intent tests for T-02: the app opens on Home, every tab opens its screen, Settings and Policy
+ * Intent tests for T-02 (and US 02.10.02's Sent Notifications button): the app opens on Home, every tab opens its screen, Settings and Policy
  * open from Profile, Back returns to the previous screen, and the Admin tab is for admins only.
  * Known issues: tests the navigation on its own. The app's repositories are swapped for empty
  * fakes so Home's campsite search doesn't touch Firestore.
@@ -279,8 +279,8 @@ class NavigationTest {
         assertShown("My Campsites")
 
         // Test Sent navigation
-        composeRule.onNodeWithText("Sent").performClick()
-        assertShown("Sent notifications is added in US 02.10.02.")
+        composeRule.onNodeWithText("Sent Notifications").performClick()
+        assertShown("You haven't sent any notifications yet.")
 
         composeRule.onNodeWithContentDescription("Back").performClick()
         assertShown("My Campsites")
@@ -529,5 +529,69 @@ class NavigationTest {
         // Back from LogsScreen returns to Admin menu
         composeRule.onNodeWithContentDescription("Back").performClick()
         assertShown("Profiles")
+    }
+
+    @Test
+    fun adminCanRemoveCampsiteFromBrowseCampsitesScreen() {
+        val campsites = listOf(
+            Campsite(id = "camp-1", name = "Mountain View"),
+            Campsite(id = "camp-2", name = "Lakeside Camp"),
+        )
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CampApp
+        app.container = AppContainer(
+            deviceId = "test-device",
+            profileRepository = FakeProfileRepository(listOf(UserProfile(id = "test-device", name = "Sam Patel"))),
+            campsiteRepository = FakeCampsiteRepository(campsites),
+            lotteryRepository = FakeLotteryRepository(),
+            reservationRepository = FakeReservationRepository(),
+            messageRepository = FakeMessageRepository(),
+            notificationRepository = FakeNotificationRepository(),
+            imageRepository = FakeImageRepository(),
+        )
+
+        startApp(isAdmin = true)
+        tapTab(Routes.ADMIN)
+
+        composeRule.onNode(hasText("Campsites") and !hasTestTag("tab_${Routes.CAMPSITES}")).performClick()
+        assertShown("All Campsites")
+        assertShown("Mountain View")
+        assertShown("Lakeside Camp")
+
+        // Click Remove on Mountain View
+        composeRule.onNodeWithTag("button_remove_camp-1").performClick()
+        assertShown("Remove Mountain View?")
+
+        // Confirm
+        composeRule.onNodeWithTag("confirm_remove_button").performClick()
+
+        // Mountain View removed, Lakeside Camp remains
+        composeRule.onNodeWithText("Mountain View").assertDoesNotExist()
+        assertShown("Lakeside Camp")
+    }
+
+    @Test
+    fun normalUsersDoNotGainAccessToAdminRemovalAction() {
+        val campsites = listOf(Campsite(id = "c1", ownerId = "o1", name = "Pine Ridge Camp"))
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CampApp
+        app.container = AppContainer(
+            deviceId = "test-device",
+            profileRepository = FakeProfileRepository(listOf(UserProfile(id = "test-device", name = "Sam Patel"))),
+            campsiteRepository = FakeCampsiteRepository(campsites),
+            lotteryRepository = FakeLotteryRepository(),
+            reservationRepository = FakeReservationRepository(),
+            messageRepository = FakeMessageRepository(),
+            notificationRepository = FakeNotificationRepository(),
+            imageRepository = FakeImageRepository(),
+        )
+
+        startApp(isAdmin = false)
+
+        // Normal user has no Admin tab
+        composeRule.onNodeWithTag("tab_${Routes.ADMIN}").assertDoesNotExist()
+
+        // Normal user on Home search does not have admin Remove button
+        composeRule.onNodeWithText("All Campsites").assertDoesNotExist()
+        composeRule.onAllNodes(hasTestTag("button_remove_c1")).assertCountEquals(0)
+        composeRule.onAllNodes(hasTestTag("confirm_remove_button")).assertCountEquals(0)
     }
 }

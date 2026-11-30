@@ -230,7 +230,7 @@ private fun MyReservationItem(reservation: Reservation, onClick: () -> Unit) {
 
 /** A small rounded label with the status: green for Confirmed, red for Rejected, grey otherwise. */
 @Composable
-private fun StatusChip(status: ReservationStatus) {
+internal fun StatusChip(status: ReservationStatus) {
     val (textColor, fill) = when (status) {
         ReservationStatus.CONFIRMED -> Primary to GreenFill
         ReservationStatus.REJECTED -> Error to Error.copy(alpha = 0.12f)
