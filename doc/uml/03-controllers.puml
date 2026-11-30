@@ -208,17 +208,27 @@ package "controllers (ViewModels)" {
 
   class ReserveController <<ViewModel>> {
     lottery: Lottery?
+    availableCampsites: List<Campsite>
     campsite: Campsite?
     offerState: OfferState
     freeNights: List<String>
     selectedNights: List<String>
     groupSize: Int
+    rulesAcceptedAt: Long?
+    rulesAccepted: Boolean
+    loadingAvailability: Boolean
+    availabilityError: String?
+    campsiteLoadError: String?
     confirmedReservation: Reservation?
     canDecline: Boolean
     totalText: String?
     suspend fetchData(now: Long)
+    onCampsiteSelect(campsiteId: String)
+    suspend selectCampsite(campsiteId: String, now: Long)
+    retryCampsiteLoad()
     onNightTap(night: String)
     onGroupSizeChange(newSize: Int)
+    onRulesAcceptedChange(accepted: Boolean, now: Long)
     suspend reserveNights(now: Long): ReserveResult
     suspend decline(now: Long)
   }
@@ -270,6 +280,10 @@ package "controllers (ViewModels)" {
     removeSuccess: Boolean
     removeFailed: Boolean
     removeError: String?
+    isRemovingProfile: Boolean
+    removeProfileSuccess: Boolean
+    removeProfileFailed: Boolean
+    removeProfileError: String?
     isRemovingImage: Boolean
     removeImageSuccess: Boolean
     removeImageFailed: Boolean
@@ -280,9 +294,13 @@ package "controllers (ViewModels)" {
     loadMessageLogs()
     getOwnerName(ownerId: String): String
     getConversation(reservationId: String): MessageLogConversation?
+    isOwnProfile(profile: UserProfile): Boolean
     removeCampsite(campsite: Campsite)
     suspend fetchRemoveCampsite(campsite: Campsite, now: Long, today: LocalDate)
     clearRemovalState()
+    removeProfile(profile: UserProfile)
+    suspend fetchRemoveProfile(profile: UserProfile, now: Long, today: LocalDate)
+    clearProfileRemovalState()
     removeImage(image: ImageAsset)
     suspend fetchRemoveImage(image: ImageAsset)
     clearImageRemovalState()

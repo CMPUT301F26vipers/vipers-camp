@@ -22,6 +22,7 @@ import com.example.vipers.domain.model.Notification
 import com.example.vipers.domain.model.NotificationTarget
 import com.example.vipers.domain.model.NotificationType
 import com.example.vipers.domain.model.UserProfile
+import com.example.vipers.domain.repository.CampsiteRepository
 import com.example.vipers.domain.repository.DeclineTransactionResult
 import com.example.vipers.domain.repository.InboxListener
 import com.example.vipers.domain.repository.LotteryRepository
@@ -1020,5 +1021,49 @@ class LotteryDrawerTest {
         assertEquals(promotionTime, replacementNotices.single().createdAt)
         assertEquals(1, originalNotices.size)
         assertEquals(NotificationType.NOT_SELECTED, originalNotices.single().type)
+    }
+
+    @Test
+    fun declineAndDrawReplacement_campsiteLookupThrows_commitsDeclineAndFallbackWonNotice() = runBlocking {
+        val lottery = createTestLottery(campsiteIds = listOf("camp-1"), winnersCount = 1)
+        profileRepository.saveProfile(UserProfile(id = "loser-1", name = "Jo", notificationsEnabled = true))
+        lotteryRepository.seedEntry(LotteryEntry(lotteryId = lottery.id, userId = "winner-1", status = EntryStatus.WON))
+        lotteryRepository.seedEntry(LotteryEntry(lotteryId = lottery.id, userId = "loser-1", status = EntryStatus.LOST))
+
+        val throwingCampsites = object : CampsiteRepository by campsiteRepository {
+            override suspend fun getCampsite(id: String): Campsite? =
+                throw IllegalStateException("network timeout")
+        }
+        val fixedNotificationService = NotificationService(
+            notificationRepository = notificationRepository,
+            campsiteRepository = throwingCampsites,
+            profileRepository = profileRepository,
+            lotteryRepository = lotteryRepository,
+            formatDate = { "time $it" },
+        )
+        val drawerWithThrowingCampsites = LotteryDrawer(
+            lotteryRepository = lotteryRepository,
+            notificationRepository = notificationRepository,
+            campsiteRepository = throwingCampsites,
+            profileRepository = profileRepository,
+            random = Random(42),
+            notificationService = fixedNotificationService,
+        )
+
+        val promotionTime = bookStart + 5_000L
+        val result = drawerWithThrowingCampsites.declineAndDrawReplacement(lottery.id, "winner-1", promotionTime)
+
+        assertEquals(ReplacementDrawResult.Declined("loser-1"), result)
+        assertEquals(EntryStatus.DECLINED, lotteryRepository.getEntry(lottery.id, "winner-1")?.status)
+        assertEquals(EntryStatus.WON, lotteryRepository.getEntry(lottery.id, "loser-1")?.status)
+
+        val notices = notificationRepository.getNotificationsFor("loser-1")
+        assertEquals(1, notices.size)
+        assertEquals("replacement_${lottery.id}_loser-1", notices.single().id)
+        assertEquals(NotificationType.WON, notices.single().type)
+        assertEquals(
+            "You won a spot at a campsite. Reserve your nights before time $bookEnd.",
+            notices.single().message,
+        )
     }
 }

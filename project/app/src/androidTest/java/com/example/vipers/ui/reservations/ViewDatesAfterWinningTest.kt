@@ -1,9 +1,10 @@
 /*
  * ViewDatesAfterWinningTest.kt
- * Intent tests for US 01.04.01: a winner opens the Reserve screen (mockup E11) from Campsite
- * Details or from the win notification, and sees the reserve-by date, the lottery's nights with
- * taken ones greyed out, and the price and total for the nights they pick; plus the "no nights
- * left" and "offer expired" cases. Uses the fake repositories, so it doesn't touch Firestore.
+ * Intent tests for US 01.04.01 and US 01.04.02: a winner opens the Reserve screen (mockup E11)
+ * from Campsite Details or from the win notification, selects among campsites in a multi-site
+ * lottery, and sees the reserve-by date, the lottery's nights with taken ones greyed out, and the
+ * price and total for the nights they pick; plus the "no nights left" and "offer expired" cases.
+ * Uses the fake repositories, so it doesn't touch Firestore.
  * Known issues: none.
  */
 package com.example.vipers.ui.reservations
@@ -15,6 +16,11 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -45,6 +51,7 @@ import com.example.vipers.ui.navigation.AppNavigation
 import com.example.vipers.ui.navigation.Routes
 import com.example.vipers.ui.theme.VipersTheme
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import java.time.LocalDate
@@ -261,5 +268,168 @@ class ViewDatesAfterWinningTest {
         night(0).assert(hasState("Taken"))
         night(0).performClick()
         composeRule.onNodeWithTag("reserve_total").assertTextEquals("Total $0")
+    }
+
+    // US 01.04.02: choosing campsite and dates in a multi-campsite lottery
+
+    private val jasper = Campsite(
+        id = "jasper",
+        ownerId = "owner-priya",
+        name = "Jasper Pines",
+        address = "Jasper, AB",
+        region = Region.JASPER,
+        maxOccupancy = 6,
+        pricePerNightCents = 6500,
+        rules = "No campfires during fire ban",
+        cancellationPolicy = "No refunds within 48 hours",
+    )
+
+    private val multiLottery = lottery.copy(campsiteIds = listOf("hinton", "jasper"))
+
+    private val hintonDisjointCalendar = AvailabilityCalendar(
+        campsiteId = "hinton",
+        openNights = nights.take(4),
+    )
+
+    private val jasperDisjointCalendar = AvailabilityCalendar(
+        campsiteId = "jasper",
+        openNights = nights.drop(5).take(4),
+    )
+
+    private fun startMultiSiteApp(
+        hintonCal: AvailabilityCalendar = hintonDisjointCalendar,
+        jasperCal: AvailabilityCalendar = jasperDisjointCalendar,
+    ): FakeLotteryRepository {
+        val campsites = FakeCampsiteRepository(listOf(hinton, jasper))
+        runBlocking {
+            campsites.saveAvailability(hintonCal)
+            campsites.saveAvailability(jasperCal)
+        }
+        val multiWinNotice = winNotification.copy(
+            campsiteId = null,
+            message = "You won a spot at Hinton Ridge Campground, Jasper Pines.",
+        )
+        val lotteries = FakeLotteryRepository(
+            listOf(multiLottery),
+            listOf(samsEntry(EntryStatus.WON)),
+        )
+        val notifications = FakeNotificationRepository(listOf(multiWinNotice))
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+            as CampApp
+        app.container = AppContainer(
+            deviceId = "test-device",
+            profileRepository = FakeProfileRepository(
+                listOf(UserProfile(id = "test-device", name = "Sam Patel")),
+            ),
+            campsiteRepository = campsites,
+            lotteryRepository = lotteries,
+            reservationRepository = FakeReservationRepository(campsites, lotteries, notifications),
+            messageRepository = FakeMessageRepository(),
+            notificationRepository = notifications,
+            imageRepository = FakeImageRepository(),
+        )
+        composeRule.setContent {
+            VipersTheme { AppNavigation(isAdmin = false, onLoadDemoData = {}) }
+        }
+        return lotteries
+    }
+
+    @Test
+    fun multiSite_fromCampsiteDetailsHint_preselectsSiteAndShowsSelector() {
+        startMultiSiteApp()
+
+        composeRule.onNodeWithTag("search_field").performTextInput("Jasper")
+        composeRule.onNodeWithText("Jasper Pines").performClick()
+        composeRule.onNodeWithTag("reserve_button").performScrollTo().performClick()
+
+        composeRule.onNodeWithTag("reserve_campsite_selector").assertIsDisplayed()
+        composeRule.onNodeWithTag("reserve_campsite_option_jasper").assert(hasState("Selected"))
+        composeRule.onNodeWithTag("reserve_campsite_option_hinton").assert(hasState("Unselected"))
+        night(5).assert(hasState("Free"))
+        night(0).assert(hasState("Taken"))
+        composeRule.onNodeWithText("Rules: No campfires during fire ban").performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun multiSite_fromWinNotification_listsSitesFirst_andSwitchingResetsNightsAndRules_thenConfirms() {
+        val lotteries = startMultiSiteApp()
+
+        composeRule.onNodeWithTag("tab_${Routes.NOTIFICATIONS}").performClick()
+        composeRule.onNodeWithText("You won the lottery!").performClick()
+
+        composeRule.onNodeWithTag("reserve_campsite_selector").assertIsDisplayed()
+        composeRule.onNodeWithTag("reserve_campsite_option_hinton").assert(hasState("Unselected"))
+        composeRule.onNodeWithTag("reserve_campsite_option_jasper").assert(hasState("Unselected"))
+        composeRule.onNodeWithTag("reserve_choose_campsite_prompt").assertIsDisplayed()
+        composeRule.onNodeWithTag("button_reserve").assertDoesNotExist()
+
+        // Choose Hinton first, pick a night, and accept Hinton's rules
+        composeRule.onNodeWithTag("reserve_campsite_option_hinton").performClick()
+        composeRule.onNodeWithTag("reserve_campsite_option_hinton").assert(hasState("Selected"))
+        night(0).assert(hasState("Free"))
+        night(5).assert(hasState("Taken"))
+        night(0).performClick()
+        composeRule.onNodeWithTag("reserve_nights_price").assertTextEquals("1 night × $50")
+        composeRule.onNodeWithTag("reserve_total").assertTextEquals("Total $50")
+        composeRule.onNodeWithText("Rules: Quiet hours 10 pm to 7 am").performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("checkbox_accept_rules").performScrollTo().performClick()
+        composeRule.onNodeWithTag("checkbox_accept_rules").assertIsOn()
+
+        // Switch to Jasper: picked night and rules acceptance reset, Reserve disabled until re-accepted
+        composeRule.onNodeWithTag("reserve_campsite_option_jasper").performScrollTo().performClick()
+        composeRule.onNodeWithTag("reserve_campsite_option_jasper").assert(hasState("Selected"))
+        night(0).performScrollTo().assert(hasState("Taken"))
+        night(5).assert(hasState("Free"))
+        composeRule.onNodeWithTag("reserve_nights_price").assertTextEquals("0 nights × $65")
+        composeRule.onNodeWithTag("reserve_total").assertTextEquals("Total $0")
+        composeRule.onNodeWithText("Rules: No campfires during fire ban").performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("checkbox_accept_rules").performScrollTo().assertIsOff()
+        composeRule.onNodeWithTag("button_reserve").performScrollTo().assertIsNotEnabled()
+
+        // Pick Jasper night, accept Jasper's rules, and confirm reservation
+        night(5).performScrollTo().performClick()
+        composeRule.onNodeWithTag("checkbox_accept_rules").performScrollTo().performClick()
+        composeRule.onNodeWithTag("checkbox_accept_rules").assertIsOn()
+        composeRule.onNodeWithTag("button_reserve").performScrollTo().assertIsEnabled().performClick()
+
+        composeRule.onNodeWithTag("dialog_reservation_confirmed").assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_campsite_name").assertTextEquals("Jasper Pines")
+        composeRule.onNodeWithTag("confirm_total_price").assertTextEquals("$65")
+        composeRule.onNodeWithTag("button_confirm_done").performClick()
+        composeRule.onNodeWithTag("dialog_reservation_confirmed").assertDoesNotExist()
+
+        runBlocking {
+            assertEquals(
+                EntryStatus.RESERVED,
+                lotteries.getEntry(multiLottery.id, "test-device")?.status,
+            )
+        }
+    }
+
+    @Test
+    fun multiSite_noNightsLeftAtChosenSite_promptsOtherChoicesAndCanSwitch() {
+        startMultiSiteApp(
+            hintonCal = hintonDisjointCalendar.copy(heldNights = hintonDisjointCalendar.openNights),
+            jasperCal = jasperDisjointCalendar,
+        )
+
+        composeRule.onNodeWithTag("tab_${Routes.NOTIFICATIONS}").performClick()
+        composeRule.onNodeWithText("You won the lottery!").performClick()
+
+        composeRule.onNodeWithTag("reserve_campsite_option_hinton").performClick()
+        composeRule.onNodeWithTag("reserve_no_nights").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "No nights are left at this campsite. Choose another campsite or decline your win " +
+                "so someone else gets a chance.",
+        ).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("reserve_campsite_option_jasper").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("reserve_no_nights").fetchSemanticsNodes().isEmpty()
+        }
+        night(5).assert(hasState("Free"))
     }
 }

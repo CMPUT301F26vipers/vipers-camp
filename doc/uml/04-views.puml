@@ -149,6 +149,7 @@ MyReservationsScreen ..> ReservationController
 OwnerReservationsScreen ..> ReservationController
 OwnerReservationDetailsScreen ..> OwnerReservationDetailsController
 BrowseCampsitesScreen ..> AdminController
+BrowseProfilesScreen ..> AdminController
 BrowseImagesScreen ..> AdminController
 ImageDetailsScreen ..> AdminController
 LogsScreen ..> AdminController
@@ -219,6 +220,11 @@ end note
 
 note bottom of BrowseCampsitesScreen
   Remove opens a confirmation dialog (A03, US 03.01.01)
+  over this screen and removes via AdminController.
+end note
+
+note bottom of BrowseProfilesScreen
+  Remove (A04b) opens a confirmation dialog (A06, US 03.02.01)
   over this screen and removes via AdminController.
 end note
 

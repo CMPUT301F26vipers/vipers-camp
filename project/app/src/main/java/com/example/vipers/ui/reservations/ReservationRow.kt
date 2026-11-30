@@ -1,13 +1,17 @@
 /*
  * ReservationRow.kt
- * One row of the owner's Active and Past reservation lists (US 02.07.01, 02.07.02), and the stay's
- * date and guest text that the lists and the reservation details screen both show.
+ * One row of the owner's Active, Past and Cancelled reservation lists (US 02.07.01, 02.07.02,
+ * 02.07.03), and the stay's date and guest text that the lists and the reservation details screen
+ * both show. Also provides date formatting for cancelled reservations (US 01.07.02).
  * Known issues: none. Built when the list loads and never stored, so entrantName can be the
  * entrant's current name rather than a copy.
  */
 package com.example.vipers.ui.reservations
 
+import com.example.vipers.domain.model.ReservationStatus
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.Locale
@@ -17,7 +21,8 @@ private val MONTH_DAY = DateTimeFormatter.ofPattern("MMM d", Locale.US)
 private val MONTH_DAY_YEAR = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
 
 /**
- * What the owner's Active and Past lists show for one reservation (US 02.07.01, 02.07.02).
+ * What the owner's Active, Past and Cancelled lists show for one reservation (US 02.07.01,
+ * 02.07.02, 02.07.03).
  *
  * @property reservationId The reservation's Firestore document ID.
  * @property entrantName The entrant's current name, from ProfileRepository.getDisplayName.
@@ -25,6 +30,9 @@ private val MONTH_DAY_YEAR = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.U
  * @property checkIn First night, as a "yyyy-MM-dd" string.
  * @property checkOut Day the stay ends, as a "yyyy-MM-dd" string.
  * @property groupSize Number of guests.
+ * @property status Whether it is confirmed, cancelled by the entrant or rejected by the owner.
+ * @property statusLabel When it was cancelled or rejected, e.g. "cancelled Apr 22", from
+ * Reservation.statusChangeLabel; null for a confirmed reservation.
  */
 data class ReservationRow(
     val reservationId: String,
@@ -33,6 +41,8 @@ data class ReservationRow(
     val checkIn: String,
     val checkOut: String,
     val groupSize: Int,
+    val status: ReservationStatus = ReservationStatus.CONFIRMED,
+    val statusLabel: String? = null,
 ) {
     /** The stay as text for the UI, e.g. "May 8 – May 10, 2027" (see [formatStayDates]). */
     val datesText: String
@@ -60,3 +70,20 @@ fun formatStayDates(checkIn: String, checkOut: String): String =
 
 /** [groupSize] as text, e.g. "1 guest" or "3 guests" (US 02.07.01). */
 fun formatGuests(groupSize: Int): String = if (groupSize == 1) "1 guest" else "$groupSize guests"
+
+/**
+ * Formats a cancellation timestamp (in milliseconds since 1970) as "Cancelled on MMM d, yyyy"
+ * for the banner (US 01.07.02, mockup E15b). Falls back to "Cancelled" if the timestamp is
+ * not positive.
+ */
+fun formatCancelledDate(
+    timestamp: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String =
+    if (timestamp > 0L) {
+        val date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
+        "Cancelled on ${date.format(MONTH_DAY_YEAR)}"
+    } else {
+        "Cancelled"
+    }
+

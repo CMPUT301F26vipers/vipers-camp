@@ -1,9 +1,10 @@
 /*
  * DeclineWinTest.kt
- * Intent tests for US 01.04.03: a winner declines their win from the Reserve screen (mockups E11
- * and E12). Cancel in the dialog changes nothing, Confirm marks the entry DECLINED and replaces the
- * button, and a reserved win shows no Decline button. Uses the fake repositories, so it doesn't
- * touch Firestore.
+ * Intent tests for US 01.04.03 and US 01.04.02: a winner declines their win from the Reserve
+ * screen (mockups E11 and E12), including before selecting a campsite in a multi-site lottery.
+ * Cancel in the dialog changes nothing, Confirm marks the entry DECLINED and replaces the button,
+ * and a reserved win shows no Decline button. Uses the fake repositories, so it doesn't touch
+ * Firestore.
  * Known issues: none.
  */
 package com.example.vipers.ui.reservations
@@ -33,6 +34,7 @@ import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.domain.model.NotificationType
 import com.example.vipers.domain.model.Region
+import com.example.vipers.domain.repository.CampsiteRepository
 import com.example.vipers.ui.lottery.LotteryDrawer
 import com.example.vipers.ui.theme.VipersTheme
 import kotlinx.coroutines.runBlocking
@@ -232,5 +234,200 @@ class DeclineWinTest {
         } finally {
             app.container = previousContainer
         }
+    }
+
+    @Test
+    fun multiSite_declineBeforeSelectingCampsite_declinesAndPromotesReplacement() {
+        val jasper = Campsite(
+            id = "jasper",
+            ownerId = "owner-priya",
+            name = "Jasper Pines",
+            address = "Jasper, AB",
+            region = Region.JASPER,
+            maxOccupancy = 6,
+            pricePerNightCents = 6500,
+        )
+        val campsites = FakeCampsiteRepository(listOf(hinton, jasper))
+        runBlocking {
+            campsites.saveAvailability(AvailabilityCalendar(campsiteId = "hinton", openNights = nights))
+            campsites.saveAvailability(AvailabilityCalendar(campsiteId = "jasper", openNights = nights))
+        }
+        notifications = FakeNotificationRepository()
+        val multiLottery = lottery.copy(campsiteIds = listOf("hinton", "jasper"))
+        lotteries = FakeLotteryRepository(
+            listOf(multiLottery),
+            listOf(
+                LotteryEntry(
+                    id = LotteryEntry.idFor("lot-summer", "test-device"),
+                    lotteryId = "lot-summer",
+                    userId = "test-device",
+                    groupSize = 4,
+                    status = EntryStatus.WON,
+                ),
+                LotteryEntry(
+                    id = LotteryEntry.idFor("lot-summer", "user-jo"),
+                    lotteryId = "lot-summer",
+                    userId = "user-jo",
+                    groupSize = 2,
+                    status = EntryStatus.LOST,
+                ),
+            ),
+            notificationRepository = notifications,
+        )
+        val controller = ReserveController(
+            campsiteRepository = campsites,
+            lotteryRepository = lotteries,
+            userId = "test-device",
+            lotteryId = "lot-summer",
+            campsiteId = null,
+            reservationRepository = FakeReservationRepository(campsites, lotteries),
+            lotteryDrawer = LotteryDrawer(
+                lotteries,
+                notifications,
+                campsites,
+                FakeProfileRepository(),
+                Random(42),
+            ),
+        )
+        composeRule.setContent {
+            VipersTheme {
+                ReserveScreen("lot-summer", null, onBack = {}, controller = controller)
+            }
+        }
+        waitForTag("reserve_choose_campsite_prompt")
+
+        composeRule.onNodeWithTag("reserve_decline").performScrollTo().performClick()
+        composeRule.onNodeWithText("Confirm").performClick()
+        waitForTag("reserve_declined")
+
+        assertEquals(EntryStatus.DECLINED, samsStatus())
+        runBlocking {
+            assertEquals(EntryStatus.WON, lotteries.getEntry("lot-summer", "user-jo")?.status)
+            val notices = notifications.getNotificationsFor("user-jo")
+            assertEquals(1, notices.size)
+            assertEquals("replacement_lot-summer_user-jo", notices[0].id)
+            assertEquals(NotificationType.WON, notices[0].type)
+        }
+    }
+
+    @Test
+    fun multiSite_zeroActiveCampsites_showsNoCampsitesMessageAndAllowsDecline() {
+        val removedHinton = hinton.copy(removed = true)
+        val campsites = FakeCampsiteRepository(listOf(removedHinton))
+        notifications = FakeNotificationRepository()
+        val multiLottery = lottery.copy(campsiteIds = listOf("hinton", "missing-site"))
+        lotteries = FakeLotteryRepository(
+            listOf(multiLottery),
+            listOf(
+                LotteryEntry(
+                    id = LotteryEntry.idFor("lot-summer", "test-device"),
+                    lotteryId = "lot-summer",
+                    userId = "test-device",
+                    groupSize = 4,
+                    status = EntryStatus.WON,
+                ),
+                LotteryEntry(
+                    id = LotteryEntry.idFor("lot-summer", "user-jo"),
+                    lotteryId = "lot-summer",
+                    userId = "user-jo",
+                    groupSize = 2,
+                    status = EntryStatus.LOST,
+                ),
+            ),
+            notificationRepository = notifications,
+        )
+        val controller = ReserveController(
+            campsiteRepository = campsites,
+            lotteryRepository = lotteries,
+            userId = "test-device",
+            lotteryId = "lot-summer",
+            campsiteId = null,
+            reservationRepository = FakeReservationRepository(campsites, lotteries),
+            lotteryDrawer = LotteryDrawer(
+                lotteries,
+                notifications,
+                campsites,
+                FakeProfileRepository(),
+                Random(42),
+            ),
+        )
+        composeRule.setContent {
+            VipersTheme {
+                ReserveScreen("lot-summer", null, onBack = {}, controller = controller)
+            }
+        }
+        waitForTag("reserve_no_campsites")
+
+        composeRule.onNodeWithTag("reserve_no_campsites")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("No campsites are available for this lottery.")
+            .assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("reserve_choose_campsite_prompt").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("button_reserve").fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithTag("reserve_decline").performScrollTo().performClick()
+        composeRule.onNodeWithText("Confirm").performClick()
+        waitForTag("reserve_declined")
+
+        assertEquals(EntryStatus.DECLINED, samsStatus())
+        runBlocking {
+            assertEquals(EntryStatus.WON, lotteries.getEntry("lot-summer", "user-jo")?.status)
+        }
+    }
+
+    @Test
+    fun multiSite_allCampsiteLookupsFail_showsRetryAndAllowsDecline() {
+        val baseCampsites = FakeCampsiteRepository(listOf(hinton))
+        val failingCampsites = object : CampsiteRepository by baseCampsites {
+            override suspend fun getCampsite(id: String): Campsite? =
+                throw IllegalStateException("offline")
+        }
+        notifications = FakeNotificationRepository()
+        val multiLottery = lottery.copy(campsiteIds = listOf("hinton", "jasper"))
+        lotteries = FakeLotteryRepository(
+            listOf(multiLottery),
+            listOf(
+                LotteryEntry(
+                    id = LotteryEntry.idFor("lot-summer", "test-device"),
+                    lotteryId = "lot-summer",
+                    userId = "test-device",
+                    groupSize = 4,
+                    status = EntryStatus.WON,
+                ),
+            ),
+            notificationRepository = notifications,
+        )
+        val controller = ReserveController(
+            campsiteRepository = failingCampsites,
+            lotteryRepository = lotteries,
+            userId = "test-device",
+            lotteryId = "lot-summer",
+            campsiteId = null,
+            reservationRepository = FakeReservationRepository(failingCampsites, lotteries),
+            lotteryDrawer = LotteryDrawer(
+                lotteries,
+                notifications,
+                failingCampsites,
+                FakeProfileRepository(),
+                Random(42),
+            ),
+        )
+        composeRule.setContent {
+            VipersTheme {
+                ReserveScreen("lot-summer", null, onBack = {}, controller = controller)
+            }
+        }
+        waitForTag("reserve_campsites_error")
+
+        composeRule.onNodeWithTag("reserve_campsites_error").assertIsDisplayed()
+        composeRule.onNodeWithTag("reserve_campsites_retry").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("reserve_no_campsites").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("button_reserve").fetchSemanticsNodes().size)
+
+        composeRule.onNodeWithTag("reserve_decline").performScrollTo().performClick()
+        composeRule.onNodeWithText("Confirm").performClick()
+        waitForTag("reserve_declined")
+
+        assertEquals(EntryStatus.DECLINED, samsStatus())
     }
 }

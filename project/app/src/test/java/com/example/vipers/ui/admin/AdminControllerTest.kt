@@ -1,9 +1,12 @@
 /*
  * AdminControllerTest.kt
- * Unit tests for AdminController (US 03.01.01, US 03.04.01, US 03.05.01, US 03.06.01, US 03.12.01).
+ * Unit tests for AdminController (US 03.01.01, US 03.02.01, US 03.03.01, US 03.04.01, US 03.05.01, US 03.06.01,
+ * US 03.08.01, US 03.12.01).
  * Known issues: none.
  */
 package com.example.vipers.ui.admin
+
+import com.example.vipers.data.device.DeviceIdentityManager
 
 import com.example.vipers.data.fake.FakeCampsiteRepository
 import com.example.vipers.data.fake.FakeImageRepository
@@ -15,7 +18,10 @@ import com.example.vipers.data.fake.FakeProfileRepository
 import com.example.vipers.data.fake.FakeReservationRepository
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.ImageAsset
+import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.Message
+import com.example.vipers.domain.model.Notification
+import com.example.vipers.domain.model.NotificationType
 import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.model.UserProfile
@@ -28,6 +34,7 @@ import com.example.vipers.domain.repository.ProfileRepository
 import com.example.vipers.domain.repository.ReservationRepository
 import com.example.vipers.domain.service.DeletionService
 import com.example.vipers.domain.service.NotificationService
+import com.example.vipers.ui.messages.messageTime
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -46,6 +53,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.time.ZoneOffset
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AdminControllerTest {
@@ -1178,6 +1186,265 @@ class AdminControllerTest {
         assertNull(missing)
     }
 
+    private val logTime = 1_806_657_300_000L
+    private val logMinute = 60_000L
+
+    private val logProfiles = listOf(
+        UserProfile(id = "seed-owner-priya", name = "Priya Sharma"),
+        UserProfile(id = "seed-owner-daniel", name = "Daniel Okafor"),
+        UserProfile(id = "seed-entrant-sam", name = "Sam Patel"),
+        UserProfile(id = "user-alex", name = "Alex Chen"),
+        UserProfile(id = "user-kim", name = "Kim Lee"),
+    )
+
+    private val logCampsites = listOf(
+        Campsite(id = "hinton-ridge", ownerId = "seed-owner-priya", name = "Hinton Ridge Campground"),
+        Campsite(id = "bow-river", ownerId = "seed-owner-daniel", name = "Bow River Sites"),
+        Campsite(id = "maligne-lake", ownerId = "seed-owner-priya", name = "Maligne Lake Camp", removed = true),
+    )
+
+    private val logLotteries = listOf(
+        Lottery(id = "lottery-banff", ownerId = "seed-owner-daniel", campsiteIds = listOf("bow-river")),
+        Lottery(id = "lottery-hinton", ownerId = "seed-owner-priya", campsiteIds = listOf("hinton-ridge", "maligne-lake")),
+    )
+
+    private fun drawNotice(userId: String, type: NotificationType, lotteryId: String = "lottery-banff") = Notification(
+        id = "draw_${lotteryId}_$userId",
+        recipientId = userId,
+        senderId = "system",
+        lotteryId = lotteryId,
+        campsiteId = if (lotteryId == "lottery-banff") "bow-river" else null,
+        type = type,
+        message = if (type == NotificationType.WON) {
+            "You won a spot at Bow River Sites. Reserve your nights before May 10, 2027."
+        } else {
+            "You weren't selected for Bow River Sites this time."
+        },
+        createdAt = logTime,
+    )
+
+    private fun ownerBroadcast(userId: String) = Notification(
+        id = "broadcast_batch-1_$userId",
+        recipientId = userId,
+        senderId = "seed-owner-priya",
+        lotteryId = "lottery-hinton",
+        type = NotificationType.OWNER_BROADCAST,
+        message = "Hinton Ridge Campground: Bring bear spray.",
+        batchId = "batch-1",
+        createdAt = logTime + logMinute,
+    )
+
+    private val rejection = Notification(
+        id = "rejected_res-20431",
+        recipientId = "seed-entrant-sam",
+        senderId = "seed-owner-daniel",
+        campsiteId = "bow-river",
+        reservationId = "res-20431",
+        type = NotificationType.RESERVATION_REJECTED,
+        message = "Bow River Sites: 2027-06-01 to 2027-06-04. Reason: Fire warning",
+        createdAt = logTime + 2 * logMinute,
+    )
+
+    private fun logController(
+        notifications: NotificationRepository = FakeNotificationRepository(),
+        campsites: CampsiteRepository = FakeCampsiteRepository(logCampsites),
+    ) = AdminController(
+        campsiteRepository = campsites,
+        profileRepository = FakeProfileRepository(logProfiles),
+        notificationRepository = notifications,
+        lotteryRepository = FakeLotteryRepository(logLotteries),
+        formatTime = { messageTime(it, ZoneOffset.UTC) },
+    )
+
+    @Test
+    fun fetchNotificationLog_drawBroadcastAndReservation_listsRowsNewestFirstWithDisplayValues() = runBlocking {
+        val notifications = FakeNotificationRepository(
+            listOf(
+                drawNotice("seed-entrant-sam", NotificationType.WON),
+                drawNotice("user-alex", NotificationType.WON),
+                drawNotice("user-kim", NotificationType.NOT_SELECTED),
+                ownerBroadcast("seed-entrant-sam"),
+                ownerBroadcast("user-alex"),
+                rejection,
+            ),
+        )
+        val viewModel = logController(notifications)
+
+        viewModel.fetchNotificationLog()
+
+        val rows = viewModel.notificationLog
+        assertEquals(
+            listOf("Reservation rejected", "Owner message", "Not selected", "Won"),
+            rows.map { it.typeLabel },
+        )
+        assertEquals(listOf("Daniel Okafor", "Priya Sharma", "System", "System"), rows.map { it.senderName })
+        assertEquals(listOf("Sam Patel", "Waiting list", "Kim Lee", "2 entrants"), rows.map { it.recipientLabel })
+        assertEquals(
+            listOf(
+                "Bow River Sites",
+                "Hinton Ridge Campground, Maligne Lake Camp",
+                "Bow River Sites",
+                "Bow River Sites",
+            ),
+            rows.map { it.campsiteLabel },
+        )
+        assertEquals("Bow River Sites: 2027-06-01 to 2027-06-04. Reason: Fire warning", rows[0].text)
+        assertEquals("Hinton Ridge Campground: Bring bear spray.", rows[1].text)
+        assertEquals("Apr 2 · 9:15 AM", rows[2].time)
+        assertEquals("Apr 2 · 9:17 AM", rows[0].time)
+        assertFalse(viewModel.notificationLogLoadFailed)
+        assertNull(viewModel.notificationLogError)
+        assertFalse(viewModel.isNotificationLogLoading)
+    }
+
+    @Test
+    fun fetchNotificationLog_senderAndRecipientLabels_useSystemNamesCountsAndWaitingList() = runBlocking {
+        val notifications = FakeNotificationRepository(
+            listOf(
+                drawNotice("seed-entrant-sam", NotificationType.NOT_SELECTED),
+                drawNotice("user-alex", NotificationType.WON),
+                drawNotice("user-kim", NotificationType.WON),
+                drawNotice("seed-entrant-sam", NotificationType.WON, lotteryId = "lottery-hinton"),
+                ownerBroadcast("user-kim"),
+                ownerBroadcast("user-alex"),
+                ownerBroadcast("seed-entrant-sam"),
+                ownerBroadcast("user-gone"),
+            ),
+        )
+        val viewModel = logController(notifications)
+
+        viewModel.fetchNotificationLog()
+
+        val byKey = viewModel.notificationLog.associateBy { it.key }
+        assertEquals("System", byKey.getValue("draw:lottery-banff:NOT_SELECTED").senderName)
+        assertEquals("Sam Patel", byKey.getValue("draw:lottery-banff:NOT_SELECTED").recipientLabel)
+        assertEquals("2 entrants", byKey.getValue("draw:lottery-banff:WON").recipientLabel)
+        assertEquals("Sam Patel", byKey.getValue("draw:lottery-hinton:WON").recipientLabel)
+        assertEquals("Waiting list", byKey.getValue("batch:batch-1").recipientLabel)
+        assertEquals(4, byKey.getValue("batch:batch-1").entry.recipientCount)
+        assertEquals("Priya Sharma", byKey.getValue("batch:batch-1").senderName)
+    }
+
+    @Test
+    fun fetchNotificationLog_deletedSender_showsDeletedUser() = runBlocking {
+        val notifications = FakeNotificationRepository(listOf(rejection.copy(senderId = "user-gone")))
+        val viewModel = logController(notifications)
+
+        viewModel.fetchNotificationLog()
+
+        assertEquals("Deleted user", viewModel.notificationLog.single().senderName)
+    }
+
+    @Test
+    fun fetchNotificationLog_removedCampsiteAndMultiCampsiteLottery_showCampsiteNames() = runBlocking {
+        val notifications = FakeNotificationRepository(
+            listOf(
+                rejection.copy(id = "cancelled_res-19882", campsiteId = "maligne-lake", senderId = "system"),
+                drawNotice("user-kim", NotificationType.NOT_SELECTED, lotteryId = "lottery-hinton"),
+            ),
+        )
+        val viewModel = logController(notifications)
+
+        viewModel.fetchNotificationLog()
+
+        val byKey = viewModel.notificationLog.associateBy { it.key }
+        assertEquals("Maligne Lake Camp", byKey.getValue("notification:cancelled_res-19882").campsiteLabel)
+        assertEquals(
+            "Hinton Ridge Campground, Maligne Lake Camp",
+            byKey.getValue("draw:lottery-hinton:NOT_SELECTED").campsiteLabel,
+        )
+    }
+
+    @Test
+    fun fetchNotificationLog_noCampsiteOrLottery_hasNoCampsiteLabel() = runBlocking {
+        val notifications = FakeNotificationRepository(
+            listOf(rejection.copy(campsiteId = null, type = NotificationType.NEW_MESSAGE, id = "message_m1")),
+        )
+        val viewModel = logController(notifications)
+
+        viewModel.fetchNotificationLog()
+
+        assertNull(viewModel.notificationLog.single().campsiteLabel)
+    }
+
+    @Test
+    fun fetchNotificationLog_loadsEachCampsiteOnce() = runBlocking {
+        val loaded = mutableListOf<String>()
+        val countingCampsites = object : CampsiteRepository by FakeCampsiteRepository(logCampsites) {
+            override suspend fun getCampsite(id: String): Campsite? {
+                loaded.add(id)
+                return logCampsites.firstOrNull { it.id == id }
+            }
+        }
+        val notifications = FakeNotificationRepository(
+            listOf(
+                drawNotice("seed-entrant-sam", NotificationType.WON),
+                drawNotice("user-kim", NotificationType.NOT_SELECTED),
+                rejection,
+                ownerBroadcast("user-alex"),
+            ),
+        )
+        val viewModel = logController(notifications, countingCampsites)
+
+        viewModel.fetchNotificationLog()
+
+        assertEquals(loaded.distinct(), loaded)
+        assertEquals(setOf("bow-river", "hinton-ridge", "maligne-lake"), loaded.toSet())
+    }
+
+    @Test
+    fun fetchNotificationLog_noNotifications_isEmptyWithoutError() = runBlocking {
+        val viewModel = logController()
+
+        viewModel.fetchNotificationLog()
+
+        assertTrue(viewModel.notificationLog.isEmpty())
+        assertFalse(viewModel.notificationLogLoadFailed)
+        assertNull(viewModel.notificationLogError)
+        assertFalse(viewModel.isNotificationLogLoading)
+    }
+
+    @Test
+    fun fetchNotificationLog_whenRepositoryFails_setsLoadFailedAndError() = runBlocking {
+        val failing = object : NotificationRepository by FakeNotificationRepository() {
+            override suspend fun getAllNotifications(): List<Notification> {
+                throw IllegalStateException("Permission denied")
+            }
+        }
+        val viewModel = logController(failing)
+
+        viewModel.fetchNotificationLog()
+
+        assertTrue(viewModel.notificationLogLoadFailed)
+        assertEquals("Unable to load notification log.", viewModel.notificationLogError)
+        assertFalse(viewModel.isNotificationLogLoading)
+        assertTrue(viewModel.notificationLog.isEmpty())
+        assertFalse(viewModel.loadFailed)
+    }
+
+    @Test
+    fun loadNotificationLog_canRetryAfterFailure() = runBlocking {
+        val fake = FakeNotificationRepository(listOf(rejection))
+        var shouldFail = true
+        val flaky = object : NotificationRepository by fake {
+            override suspend fun getAllNotifications(): List<Notification> {
+                if (shouldFail) throw IllegalStateException("Offline")
+                return fake.getAllNotifications()
+            }
+        }
+        val viewModel = logController(flaky)
+
+        viewModel.loadNotificationLog()
+        assertTrue(viewModel.notificationLogLoadFailed)
+
+        shouldFail = false
+        viewModel.loadNotificationLog()
+
+        assertFalse(viewModel.notificationLogLoadFailed)
+        assertNull(viewModel.notificationLogError)
+        assertEquals(listOf("notification:rejected_res-20431"), viewModel.notificationLog.map { it.key })
+    }
+
     private fun createDeletionService(
         profileRepo: ProfileRepository = FakeProfileRepository(),
         campsiteRepo: CampsiteRepository = FakeCampsiteRepository(),
@@ -1674,5 +1941,375 @@ class AdminControllerTest {
         viewModel.clearImageRemovalState()
         assertFalse(viewModel.removeImageSuccess)
         assertTrue(viewModel.removeFailed)
+    }
+
+    @Test
+    fun fetchRemoveProfile_successfulRemoval_deletesProfileAndRemovesFromLoadedList() = runBlocking {
+        val admin = UserProfile(id = "admin-1", name = "Admin User", isAdmin = true)
+        val user1 = UserProfile(id = "u1", name = "Alice")
+        val user2 = UserProfile(id = "u2", name = "Bob")
+        val profileRepo = FakeProfileRepository(listOf(admin, user1, user2))
+        val deletionService = createDeletionService(profileRepo = profileRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = profileRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+        viewModel.fetchProfiles()
+        assertEquals(listOf("admin-1", "u1", "u2"), viewModel.profiles.map { it.id })
+
+        viewModel.fetchRemoveProfile(user1, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertFalse(viewModel.isRemovingProfile)
+        assertTrue(viewModel.removeProfileSuccess)
+        assertFalse(viewModel.removeProfileFailed)
+        assertNull(viewModel.removeProfileError)
+        assertNull(profileRepo.getProfile("u1"))
+        assertEquals(listOf("admin-1", "u2"), viewModel.profiles.map { it.id })
+    }
+
+    @Test
+    fun fetchRemoveProfile_ownProfile_isRejectedAtControllerLevel() = runBlocking {
+        val admin = UserProfile(id = "admin-1", name = "Admin User", isAdmin = true)
+        val profileRepo = FakeProfileRepository(listOf(admin))
+        var deleteCalls = 0
+        val trackingRepo = object : ProfileRepository by profileRepo {
+            override suspend fun deleteProfile(id: String, imageId: String?) {
+                deleteCalls++
+                profileRepo.deleteProfile(id, imageId)
+            }
+        }
+        val deletionService = createDeletionService(profileRepo = trackingRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = trackingRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+        viewModel.fetchProfiles()
+
+        viewModel.fetchRemoveProfile(admin, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertEquals(0, deleteCalls)
+        assertFalse(viewModel.isRemovingProfile)
+        assertFalse(viewModel.removeProfileSuccess)
+        assertTrue(viewModel.removeProfileFailed)
+        assertEquals("You cannot remove your own profile.", viewModel.removeProfileError)
+        assertEquals(listOf("admin-1"), viewModel.profiles.map { it.id })
+    }
+
+    @Test
+    fun fetchRemoveProfile_missingOrInvalidProfile_failsWithoutCallingDeletion() = runBlocking {
+        val profileRepo = FakeProfileRepository()
+        var deleteCalls = 0
+        val trackingRepo = object : ProfileRepository by profileRepo {
+            override suspend fun deleteProfile(id: String, imageId: String?) {
+                deleteCalls++
+                profileRepo.deleteProfile(id, imageId)
+            }
+        }
+        val deletionService = createDeletionService(profileRepo = trackingRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = trackingRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+
+        viewModel.fetchRemoveProfile(UserProfile(id = "", name = "Blank ID"))
+        assertEquals(0, deleteCalls)
+        assertFalse(viewModel.removeProfileSuccess)
+        assertTrue(viewModel.removeProfileFailed)
+        assertEquals("Unable to remove profile.", viewModel.removeProfileError)
+
+        viewModel.fetchRemoveProfile(UserProfile(id = "missing-user", name = "Missing"))
+        assertEquals(0, deleteCalls)
+        assertFalse(viewModel.removeProfileSuccess)
+        assertTrue(viewModel.removeProfileFailed)
+        assertEquals("Unable to remove profile.", viewModel.removeProfileError)
+    }
+
+    @Test
+    fun fetchRemoveProfile_whenServiceFails_exposesErrorAndPermitsRetry() = runBlocking {
+        val user1 = UserProfile(id = "u1", name = "Alice")
+        val fakeRepo = FakeProfileRepository(listOf(user1))
+        var shouldFail = true
+        val failingRepo = object : ProfileRepository by fakeRepo {
+            override suspend fun deleteProfile(id: String, imageId: String?) {
+                if (shouldFail) throw IllegalStateException("Firestore error")
+                fakeRepo.deleteProfile(id, imageId)
+            }
+        }
+        val deletionService = createDeletionService(profileRepo = failingRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = failingRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+        viewModel.fetchProfiles()
+
+        viewModel.fetchRemoveProfile(user1, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertFalse(viewModel.isRemovingProfile)
+        assertFalse(viewModel.removeProfileSuccess)
+        assertTrue(viewModel.removeProfileFailed)
+        assertEquals("Unable to remove profile.", viewModel.removeProfileError)
+        assertEquals(1, viewModel.profiles.size)
+
+        shouldFail = false
+        viewModel.fetchRemoveProfile(user1, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertFalse(viewModel.isRemovingProfile)
+        assertTrue(viewModel.removeProfileSuccess)
+        assertFalse(viewModel.removeProfileFailed)
+        assertNull(viewModel.removeProfileError)
+        assertTrue(viewModel.profiles.isEmpty())
+    }
+
+    @Test
+    fun fetchRemoveProfile_duplicateRemovalRequestsArePrevented() = runTest {
+        val user1 = UserProfile(id = "u1", name = "Alice")
+        val fakeRepo = FakeProfileRepository(listOf(user1))
+        val gate = CompletableDeferred<Unit>()
+        var deleteCalls = 0
+        val slowRepo = object : ProfileRepository by fakeRepo {
+            override suspend fun deleteProfile(id: String, imageId: String?) {
+                deleteCalls++
+                gate.await()
+                fakeRepo.deleteProfile(id, imageId)
+            }
+        }
+        val deletionService = createDeletionService(profileRepo = slowRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = slowRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+        viewModel.fetchProfiles()
+
+        val job1 = launch(Dispatchers.Unconfined) {
+            viewModel.fetchRemoveProfile(user1, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+        }
+        assertTrue(viewModel.isRemovingProfile)
+
+        val job2 = launch(Dispatchers.Unconfined) {
+            viewModel.fetchRemoveProfile(user1, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+        }
+        job2.join()
+
+        gate.complete(Unit)
+        job1.join()
+
+        assertEquals(1, deleteCalls)
+        assertFalse(viewModel.isRemovingProfile)
+        assertTrue(viewModel.removeProfileSuccess)
+        assertTrue(viewModel.profiles.isEmpty())
+    }
+
+    @Test
+    fun removeProfile_multipleCallsBeforeFirstCoroutineExecutes_preventDuplicates() = runTest {
+        val standardDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(standardDispatcher)
+        try {
+            val user1 = UserProfile(id = "u1", name = "Alice")
+            val fakeRepo = FakeProfileRepository(listOf(user1))
+            var deleteCalls = 0
+            val trackingRepo = object : ProfileRepository by fakeRepo {
+                override suspend fun deleteProfile(id: String, imageId: String?) {
+                    deleteCalls++
+                    fakeRepo.deleteProfile(id, imageId)
+                }
+            }
+            val deletionService = createDeletionService(profileRepo = trackingRepo)
+            val viewModel = AdminController(
+                campsiteRepository = FakeCampsiteRepository(),
+                profileRepository = trackingRepo,
+                deletionService = deletionService,
+                currentUserId = "admin-1",
+            )
+
+            viewModel.removeProfile(user1)
+            viewModel.removeProfile(user1)
+            assertTrue(viewModel.isRemovingProfile)
+
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(1, deleteCalls)
+            assertFalse(viewModel.isRemovingProfile)
+            assertTrue(viewModel.removeProfileSuccess)
+            assertTrue(viewModel.profiles.isEmpty())
+        } finally {
+            Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher())
+        }
+    }
+
+    @Test
+    fun fetchRemoveProfile_whenRefreshFailsAfterDeletion_keepsProfileRemovedAndSuccessTrue() = runBlocking {
+        val user1 = UserProfile(id = "u1", name = "Alice")
+        val user2 = UserProfile(id = "u2", name = "Bob")
+        val fakeRepo = FakeProfileRepository(listOf(user1, user2))
+        var failGetAll = false
+        val flakyRefreshRepo = object : ProfileRepository by fakeRepo {
+            override suspend fun getAllProfiles(): List<UserProfile> {
+                if (failGetAll) throw IllegalStateException("Refresh network error")
+                return fakeRepo.getAllProfiles()
+            }
+        }
+        val deletionService = createDeletionService(profileRepo = flakyRefreshRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = flakyRefreshRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+        viewModel.fetchProfiles()
+        assertEquals(listOf("u1", "u2"), viewModel.profiles.map { it.id })
+
+        failGetAll = true
+        viewModel.fetchRemoveProfile(user1, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertTrue(viewModel.removeProfileSuccess)
+        assertFalse(viewModel.removeProfileFailed)
+        assertNull(viewModel.removeProfileError)
+        assertEquals(listOf("u2"), viewModel.profiles.map { it.id })
+    }
+
+    @Test
+    fun fetchRemoveProfile_ownerProfile_updatesOwnershipState() = runBlocking {
+        val owner = UserProfile(id = "owner-1", name = "Priya")
+        val entrant = UserProfile(id = "user-2", name = "Sam")
+        val profileRepo = FakeProfileRepository(listOf(owner, entrant))
+        val campsiteRepo = FakeCampsiteRepository(
+            listOf(Campsite(id = "c1", ownerId = "owner-1", name = "Mountain View")),
+        )
+        val deletionService = createDeletionService(profileRepo = profileRepo, campsiteRepo = campsiteRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = profileRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+        viewModel.fetchProfiles()
+        assertTrue("owner-1" in viewModel.ownerProfileIds)
+
+        viewModel.fetchRemoveProfile(owner, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertTrue(viewModel.removeProfileSuccess)
+        assertFalse("owner-1" in viewModel.ownerProfileIds)
+        assertEquals(listOf("user-2"), viewModel.profiles.map { it.id })
+    }
+
+    @Test
+    fun fetchRemoveProfile_doesNotAffectCampsiteRemovalState() = runBlocking {
+        val user1 = UserProfile(id = "u1", name = "Alice")
+        val campsite = Campsite(id = "c1", ownerId = "o1", name = "Camp One")
+        val profileRepo = FakeProfileRepository(listOf(user1))
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsite))
+        val deletionService = createDeletionService(profileRepo = profileRepo, campsiteRepo = campsiteRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = profileRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+
+        // Trigger campsite removal failure first
+        viewModel.fetchRemoveCampsite(Campsite(id = "missing", name = "Missing"))
+        assertTrue(viewModel.removeFailed)
+        assertEquals("Unable to remove campsite.", viewModel.removeError)
+
+        // Removing a profile must keep campsite removal state untouched
+        viewModel.fetchRemoveProfile(user1, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+        assertTrue(viewModel.removeProfileSuccess)
+        assertFalse(viewModel.removeProfileFailed)
+        assertTrue(viewModel.removeFailed)
+        assertEquals("Unable to remove campsite.", viewModel.removeError)
+
+        // Clearing profile removal state must not clear campsite removal state
+        viewModel.clearProfileRemovalState()
+        assertFalse(viewModel.removeProfileSuccess)
+        assertTrue(viewModel.removeFailed)
+        assertEquals("Unable to remove campsite.", viewModel.removeError)
+    }
+
+    @Test
+    fun fetchRemoveProfile_removedUsersDeviceHasProfileReturnsFalse() = runBlocking {
+        val user1 = UserProfile(id = "device-u1", name = "Alice")
+        val profileRepo = FakeProfileRepository(listOf(user1))
+        val identity = DeviceIdentityManager("device-u1", profileRepo)
+        val deletionService = createDeletionService(profileRepo = profileRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = profileRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+        assertTrue(identity.hasProfile())
+
+        viewModel.fetchRemoveProfile(user1, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+
+        assertTrue(viewModel.removeProfileSuccess)
+        assertFalse(identity.hasProfile())
+    }
+
+    @Test
+    fun fetchRemoveProfile_existingMessagesRemainAvailableInLogs() = runBlocking {
+        val owner = UserProfile(id = "owner-1", name = "Priya")
+        val entrant = UserProfile(id = "entrant-1", name = "Sam")
+        val profileRepo = FakeProfileRepository(listOf(owner, entrant))
+        val reservation = Reservation(
+            id = "res-1",
+            userId = "entrant-1",
+            ownerId = "owner-1",
+            campsiteId = "c1",
+            campsiteName = "Mountain View",
+            checkIn = "2027-06-01",
+            checkOut = "2027-06-03",
+        )
+        val messages = listOf(
+            Message(
+                id = "m1",
+                reservationId = "res-1",
+                senderId = "entrant-1",
+                text = "Is firewood provided?",
+                createdAt = 1_809_000_000_000L,
+            ),
+        )
+        val messageRepo = FakeMessageRepository(messages)
+        val reservationRepo = FakeReservationRepository(listOf(reservation))
+        val deletionService = createDeletionService(
+            profileRepo = profileRepo,
+            reservationRepo = reservationRepo,
+        )
+
+        val viewModel = AdminController(
+            campsiteRepository = FakeCampsiteRepository(),
+            profileRepository = profileRepo,
+            messageRepository = messageRepo,
+            reservationRepository = reservationRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+        )
+
+        viewModel.fetchRemoveProfile(entrant, now = 1_809_000_000_000L, today = LocalDate.of(2027, 4, 29))
+        assertTrue(viewModel.removeProfileSuccess)
+
+        viewModel.fetchMessageLogs()
+        val log = viewModel.getConversation("res-1")
+        assertEquals(listOf("Is firewood provided?"), log?.messages?.map { it.text })
+        assertEquals("Deleted user", log?.entrantName)
+        assertEquals("Priya", log?.ownerName)
     }
 }

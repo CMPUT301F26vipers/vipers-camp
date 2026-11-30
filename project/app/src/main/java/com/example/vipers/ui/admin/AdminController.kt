@@ -1,7 +1,8 @@
 /*
  * AdminController.kt
- * Loads campsites, user profiles, images, and owner-entrant message logs for admin browsing,
- * and removes campsites and images (US 03.01.01, US 03.03.01, US 03.04.01, US 03.05.01, US 03.06.01, US 03.12.01).
+ * Loads campsites, user profiles, images, the notification log, and owner-entrant message logs
+ * for admin browsing, and removes campsites, user profiles, and images (US 03.01.01, US 03.02.01,
+ * US 03.03.01, US 03.04.01, US 03.05.01, US 03.06.01, US 03.08.01, US 03.12.01).
  * Known issues: none.
  */
 package com.example.vipers.ui.admin
@@ -17,15 +18,21 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.vipers.CampApp
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.ImageAsset
+import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.Message
+import com.example.vipers.domain.model.NotificationLogEntry
+import com.example.vipers.domain.model.NotificationType
 import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.CampsiteRepository
 import com.example.vipers.domain.repository.ImageRepository
+import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.MessageRepository
+import com.example.vipers.domain.repository.NotificationRepository
 import com.example.vipers.domain.repository.ProfileRepository
 import com.example.vipers.domain.repository.ReservationRepository
 import com.example.vipers.domain.service.DeletionService
+import com.example.vipers.ui.messages.messageTime
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -71,7 +78,35 @@ data class MessageLogConversation(
     }
 }
 
-/** Loads campsites, user profiles, images, and owner-entrant message logs for admin browsing, and removes campsites. */
+/**
+ * One row of the admin Notification Log (US 03.08.01, mockup A09), ready to show.
+ *
+ * @property key The row's [NotificationLogEntry.key], unique within the log.
+ * @property typeLabel What kind of notification it is, e.g. "Won" or "Owner message".
+ * @property senderName "System" for automatic notifications, otherwise the sender's current name.
+ * @property recipientLabel The recipient's name when there is one, otherwise "Waiting list" for an
+ * owner message or "<n> entrants".
+ * @property campsiteLabel The campsite's name, or the lottery's campsite names joined with ", ";
+ * null when the notification isn't about a campsite or lottery.
+ * @property time When it was sent, e.g. "Apr 2 · 9:15 AM".
+ * @property text The notification's message.
+ * @property entry The grouped notifications this row shows.
+ */
+data class NotificationLogRow(
+    val key: String,
+    val typeLabel: String,
+    val senderName: String,
+    val recipientLabel: String,
+    val campsiteLabel: String?,
+    val time: String,
+    val text: String,
+    val entry: NotificationLogEntry,
+)
+
+/**
+ * Loads campsites, user profiles, images, the notification log, and owner-entrant message logs
+ * for admin browsing, and removes campsites and profiles.
+ */
 class AdminController(
     private val campsiteRepository: CampsiteRepository,
     private val profileRepository: ProfileRepository,
@@ -79,6 +114,10 @@ class AdminController(
     private val messageRepository: MessageRepository? = null,
     private val reservationRepository: ReservationRepository? = null,
     private val deletionService: DeletionService? = null,
+    private val currentUserId: String = "",
+    private val notificationRepository: NotificationRepository? = null,
+    private val lotteryRepository: LotteryRepository? = null,
+    private val formatTime: (Long) -> String = { messageTime(it) },
 ) : ViewModel() {
 
     var campsites by mutableStateOf<List<Campsite>>(emptyList())
@@ -182,6 +221,22 @@ class AdminController(
     val conversationsError: String?
         get() = messageLogsError
 
+    /** The admin Notification Log (US 03.08.01): one row per send, newest first. */
+    var notificationLog by mutableStateOf<List<NotificationLogRow>>(emptyList())
+        private set
+
+    /** Whether the notification log is being loaded. */
+    var isNotificationLogLoading by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent attempt to load the notification log failed. */
+    var notificationLogLoadFailed by mutableStateOf(false)
+        private set
+
+    /** Error message if loading the notification log failed. */
+    var notificationLogError by mutableStateOf<String?>(null)
+        private set
+
     /** Whether a campsite removal is currently in progress. */
     var isRemoving by mutableStateOf(false)
         private set
@@ -199,6 +254,24 @@ class AdminController(
         private set
 
     private var removeJob: Job? = null
+
+    /** Whether a profile removal is currently in progress. */
+    var isRemovingProfile by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent profile removal succeeded. */
+    var removeProfileSuccess by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent profile removal failed. */
+    var removeProfileFailed by mutableStateOf(false)
+        private set
+
+    /** Error message if profile removal failed, or null. */
+    var removeProfileError by mutableStateOf<String?>(null)
+        private set
+
+    private var removeProfileJob: Job? = null
 
     /** Whether an image removal is currently in progress. */
     var isRemovingImage by mutableStateOf(false)
@@ -223,6 +296,17 @@ class AdminController(
         removeSuccess = false
         removeFailed = false
         removeError = null
+    }
+
+    /** Returns true if [profile] belongs to the current admin user. */
+    fun isOwnProfile(profile: UserProfile): Boolean =
+        currentUserId.isNotBlank() && profile.id == currentUserId
+
+    /** Resets profile removal success and error state. */
+    fun clearProfileRemovalState() {
+        removeProfileSuccess = false
+        removeProfileFailed = false
+        removeProfileError = null
     }
 
     /** Resets image removal success and error state. */
@@ -397,6 +481,77 @@ class AdminController(
             profilesError = "Unable to load profiles."
         } finally {
             isProfilesLoading = false
+        }
+    }
+
+    /**
+     * Removes [profile] using [DeletionService] in the background.
+     * Prevents duplicate removal requests while one is running.
+     */
+    fun removeProfile(profile: UserProfile) {
+        if (isRemovingProfile || removeProfileJob?.isActive == true) return
+        isRemovingProfile = true
+        removeProfileSuccess = false
+        removeProfileFailed = false
+        removeProfileError = null
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            fetchRemoveProfile(profile)
+        }
+        removeProfileJob = job
+        job.start()
+    }
+
+    /**
+     * Removes [profile] and cleans up its entries, reservations, owned campsites, and photo.
+     * Prevents the current admin from removing their own profile.
+     * Can be called directly from unit tests using runBlocking or runTest.
+     */
+    suspend fun fetchRemoveProfile(
+        profile: UserProfile,
+        now: Long = System.currentTimeMillis(),
+        today: LocalDate = LocalDate.now(),
+    ) {
+        val callerJob = currentCoroutineContext()[Job]
+        val isOwnedLaunch = removeProfileJob != null && callerJob == removeProfileJob
+        if (isRemovingProfile && !isOwnedLaunch) return
+        isRemovingProfile = true
+        removeProfileSuccess = false
+        removeProfileFailed = false
+        removeProfileError = null
+        try {
+            if (isOwnProfile(profile)) {
+                removeProfileFailed = true
+                removeProfileError = "You cannot remove your own profile."
+                return
+            }
+
+            if (profile.id.isBlank()) {
+                removeProfileFailed = true
+                removeProfileError = "Unable to remove profile."
+                return
+            }
+
+            val current = profileRepository.getProfile(profile.id)
+            if (current == null) {
+                removeProfileFailed = true
+                removeProfileError = "Unable to remove profile."
+                return
+            }
+
+            val service = deletionService ?: throw IllegalStateException("DeletionService not configured")
+            service.deleteProfile(current.id, now = now, today = today)
+            profiles = profiles.filter { it.id != current.id }
+            ownerProfileIds = ownerProfileIds - current.id
+            fetchProfiles()
+            removeProfileSuccess = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            removeProfileFailed = true
+            removeProfileError = "Unable to remove profile."
+        } finally {
+            if (isOwnedLaunch) removeProfileJob = null
+            isRemovingProfile = false
         }
     }
 
@@ -618,7 +773,116 @@ class AdminController(
         }
     }
 
+    /** Loads the admin Notification Log in the background (US 03.08.01). */
+    fun loadNotificationLog() {
+        notificationLogJob?.cancel()
+        notificationLogJob = viewModelScope.launch { fetchNotificationLog() }
+    }
+
+    private var notificationLogJob: Job? = null
+    private var notificationLogRequestId = 0
+
+    /**
+     * Loads every notification, groups it into one row per send ([NotificationLogEntry.fromNotifications]),
+     * and looks up the names each row shows (US 03.08.01). Each user, campsite and lottery is loaded
+     * once however many rows share it, and removed campsites still show their names. A name that
+     * can't be loaded shows as "Deleted user" or "Unknown campsite" instead of failing the log.
+     * Can be called directly from unit tests using runBlocking or runTest.
+     */
+    suspend fun fetchNotificationLog() {
+        val requestId = ++notificationLogRequestId
+        isNotificationLogLoading = true
+        notificationLogLoadFailed = false
+        notificationLogError = null
+
+        try {
+            val repo = notificationRepository
+                ?: throw IllegalStateException("NotificationRepository not configured")
+            val entries = NotificationLogEntry.fromNotifications(repo.getAllNotifications())
+
+            val userIds = entries.flatMap { entry ->
+                listOfNotNull(
+                    entry.senderId.takeUnless { it == SYSTEM_SENDER },
+                    entry.recipientIds.singleOrNull(),
+                )
+            }.distinct()
+            val names = userIds.associateWith { id -> displayNameOrDeleted(id) }
+
+            val lotteries = entries.filter { it.campsiteId == null }.mapNotNull { it.lotteryId }.distinct()
+                .associateWith { id -> loadOrNull { lotteryRepository?.getLottery(id) } }
+            val campsiteIds = (entries.mapNotNull { it.campsiteId } +
+                lotteries.values.filterNotNull().flatMap { it.campsiteIds }).distinct()
+            val campsiteNames = campsiteIds.associateWith { id ->
+                loadOrNull { campsiteRepository.getCampsite(id) }?.name?.trim()?.ifBlank { null }
+            }
+
+            val rows = entries.map { entry ->
+                NotificationLogRow(
+                    key = entry.key,
+                    typeLabel = entry.typeLabel,
+                    senderName = if (entry.senderId == SYSTEM_SENDER) "System" else names.getValue(entry.senderId),
+                    recipientLabel = recipientLabel(entry, names),
+                    campsiteLabel = campsiteLabel(entry, lotteries, campsiteNames),
+                    time = formatTime(entry.time),
+                    text = entry.message,
+                    entry = entry,
+                )
+            }
+
+            if (requestId == notificationLogRequestId) {
+                notificationLog = rows
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (requestId == notificationLogRequestId) {
+                notificationLogLoadFailed = true
+                notificationLogError = "Unable to load notification log."
+            }
+        } finally {
+            if (requestId == notificationLogRequestId) {
+                isNotificationLogLoading = false
+            }
+        }
+    }
+
+    private fun recipientLabel(entry: NotificationLogEntry, names: Map<String, String>): String {
+        val only = entry.recipientIds.singleOrNull()
+        return when {
+            only != null -> names.getValue(only)
+            entry.type == NotificationType.OWNER_BROADCAST -> "Waiting list"
+            else -> "${entry.recipientCount} entrants"
+        }
+    }
+
+    private fun campsiteLabel(
+        entry: NotificationLogEntry,
+        lotteries: Map<String, Lottery?>,
+        campsiteNames: Map<String, String?>,
+    ): String? {
+        entry.campsiteId?.let { return campsiteNames[it] ?: UNKNOWN_CAMPSITE }
+        val lotteryId = entry.lotteryId ?: return null
+        val ids = lotteries[lotteryId]?.campsiteIds.orEmpty()
+        if (ids.isEmpty()) return UNKNOWN_CAMPSITE
+        return ids.joinToString(", ") { campsiteNames[it] ?: UNKNOWN_CAMPSITE }
+    }
+
+    private suspend fun displayNameOrDeleted(id: String): String =
+        loadOrNull { profileRepository.getDisplayName(id) } ?: "Deleted user"
+
+    private suspend fun <T> loadOrNull(load: suspend () -> T?): T? =
+        try {
+            load()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+
     companion object {
+        private const val SYSTEM_SENDER = "system"
+        private const val UNKNOWN_CAMPSITE = "Unknown campsite"
+
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val application =
@@ -631,6 +895,9 @@ class AdminController(
                     messageRepository = application.container.messageRepository,
                     reservationRepository = application.container.reservationRepository,
                     deletionService = application.container.deletionService,
+                    currentUserId = application.container.deviceId,
+                    notificationRepository = application.container.notificationRepository,
+                    lotteryRepository = application.container.lotteryRepository,
                 )
             }
         }
