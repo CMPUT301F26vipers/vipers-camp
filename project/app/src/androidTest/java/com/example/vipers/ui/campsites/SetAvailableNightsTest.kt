@@ -20,7 +20,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.vipers.AppContainer
 import com.example.vipers.CampApp
@@ -190,7 +189,7 @@ class SetAvailableNightsTest {
     }
 
     @Test
-    fun resumingShowsBookingsAndReleasesWithoutLosingTheMonthOrDraft() {
+    fun openCalendarShowsBookingsAndReleasesWithoutLosingTheMonthOrDraft() {
         val cancelledNight = night(10)
         val rejectedNight = night(11)
         val draftNight = night(12)
@@ -215,8 +214,6 @@ class SetAvailableNightsTest {
         tapNight(draftNight)
         assertNight(cancelledNight, "Closed")
 
-        val scenario = composeRule.activityRule.scenario
-        scenario.moveToState(Lifecycle.State.STARTED)
         val (cancelled, rejected) = runBlocking {
             entries.zip(offered).map { (entry, date) ->
                 val result = reservations.createReservation(
@@ -226,23 +223,18 @@ class SetAvailableNightsTest {
                 result.reservation.id
             }
         }
-        scenario.moveToState(Lifecycle.State.RESUMED)
         assertNight(cancelledNight, "Booked")
         assertNight(rejectedNight, "Booked")
         assertNight(draftNight, "Available")
 
-        scenario.moveToState(Lifecycle.State.STARTED)
         assertTrue(runBlocking {
             reservations.changeStatus(cancelled, ReservationStatus.CANCELLED, now = 3_000)
         })
-        scenario.moveToState(Lifecycle.State.RESUMED)
-        assertNight(cancelledNight, "Available")
+        assertNight(cancelledNight, "Closed")
         assertNight(rejectedNight, "Booked")
 
-        scenario.moveToState(Lifecycle.State.STARTED)
         assertTrue(runBlocking { reservations.rejectTransaction(rejected, "Flooding", now = 4_000) })
-        scenario.moveToState(Lifecycle.State.RESUMED)
-        assertNight(cancelledNight, "Available")
+        assertNight(cancelledNight, "Closed")
         assertNight(rejectedNight, "Available")
         assertNight(draftNight, "Available")
         tapNight(rejectedNight)

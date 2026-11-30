@@ -12,6 +12,10 @@ import com.example.vipers.domain.model.Region
 import com.example.vipers.domain.repository.CampsiteRepository
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 
 /** Stores campsites in Firestore. */
 class FirestoreCampsiteRepository(
@@ -71,13 +75,33 @@ class FirestoreCampsiteRepository(
             .get().await()
             .documents.map { it.toCampsite() }
 
-    override suspend fun getAvailability(campsiteId: String): AvailabilityCalendar {
-        val snapshot = availability.document(campsiteId).get().await()
-        return AvailabilityCalendar(
-            campsiteId = campsiteId,
-            openNights = snapshot.getStringList("openNights"),
-            heldNights = snapshot.getStringList("heldNights"),
-        )
+    override suspend fun getAvailability(campsiteId: String): AvailabilityCalendar =
+        availability.document(campsiteId).get().await().toAvailabilityCalendar()
+
+    override fun observeAvailability(campsiteId: String): Flow<AvailabilityCalendar> = callbackFlow {
+        val listener = availability.document(campsiteId).addSnapshotListener { snapshot, error ->
+            if (error != null) close(error)
+            else if (snapshot != null) trySend(snapshot.toAvailabilityCalendar())
+        }
+        awaitClose { listener.remove() }
+    }
+
+    override suspend fun saveOpenNights(
+        campsiteId: String,
+        opened: Set<String>,
+        closed: Set<String>,
+    ): AvailabilityCalendar {
+        val doc = availability.document(campsiteId)
+        return db.runTransaction { transaction ->
+            val latest = transaction.get(doc).toAvailabilityCalendar()
+            val saved = latest.withOpenNightEdits(opened, closed)
+            transaction.set(
+                doc,
+                mapOf("campsiteId" to campsiteId, "openNights" to saved.openNights),
+                SetOptions.merge(),
+            )
+            saved
+        }.await()
     }
 
     override suspend fun saveAvailability(calendar: AvailabilityCalendar) {
@@ -103,6 +127,12 @@ class FirestoreCampsiteRepository(
         }.await()
     }
 }
+
+private fun DocumentSnapshot.toAvailabilityCalendar() = AvailabilityCalendar(
+    campsiteId = id,
+    openNights = getStringList("openNights"),
+    heldNights = getStringList("heldNights"),
+)
 
 /** Turns a campsite into the fields saved in its Firestore document. */
 fun Campsite.toMap(): Map<String, Any?> = mapOf(

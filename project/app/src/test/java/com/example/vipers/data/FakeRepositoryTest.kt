@@ -54,6 +54,34 @@ import org.junit.Test
 class FakeRepositoryTest {
 
     @Test
+    fun saveOpenNights_appliesOwnerEditsToLatestCalendarAndPublishesWithoutChangingHolds() =
+        runBlocking {
+            val repository = FakeCampsiteRepository()
+            val booked = "2027-05-01"
+            val released = "2027-05-02"
+            val remoteOpen = "2027-05-03"
+            val ownerOpen = "2027-05-04"
+            repository.saveAvailability(
+                AvailabilityCalendar("site", listOf(booked, released), listOf(released)),
+            )
+            val observed = async(start = CoroutineStart.UNDISPATCHED) {
+                repository.observeAvailability("site").first { ownerOpen in it.openNights }
+            }
+
+            // A booking replaced a released hold, and another owner session opened a night.
+            repository.saveAvailability(
+                AvailabilityCalendar("site", listOf(booked, released, remoteOpen), listOf(booked)),
+            )
+            val saved = repository.saveOpenNights(
+                "site", opened = setOf(ownerOpen), closed = setOf(booked, released),
+            )
+
+            assertEquals(listOf(booked, remoteOpen, ownerOpen), saved.openNights)
+            assertEquals(listOf(booked), saved.heldNights)
+            assertEquals(saved, observed.await())
+        }
+
+    @Test
     fun addCampsite_givesAnIdAndCanBeLoaded() = runBlocking {
         val repo = FakeCampsiteRepository()
         val id = repo.addCampsite(Campsite(name = "Hinton Ridge Campground", ownerId = "owner-1"))

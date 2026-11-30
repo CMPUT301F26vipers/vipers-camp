@@ -108,7 +108,11 @@ own camera screen, so the app never asks for camera permission. A scanned ID is 
 `getCampsite` like any other; a removed campsite shows "Campsite not found." on Campsite Details.
 
 ### `availability`: `AvailabilityCalendar` (`CampsiteRepository`)
-Document ID = **campsite ID**. Read and save with `getAvailability` / `saveAvailability`.
+Document ID = **campsite ID**. `getAvailability` loads a snapshot and `observeAvailability`
+updates the owner's calendar while it is open. Unsaved edits stay in the controller.
+`saveOpenNights` applies only the owner's changes to the latest document in a transaction.
+It keeps held nights open and writes only `openNights` and `campsiteId`. Reservation
+transactions manage `heldNights`; `saveAvailability` replaces the calendar for seed data.
 
 | Field | Type | Notes |
 |---|---|---|

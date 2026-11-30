@@ -1,10 +1,9 @@
 /*
  * AvailabilityController.kt
  * The controller (a ViewModel) behind the owner's Availability screen (mockup O07, T-10). It loads
- * one campsite's calendar, opens and closes nights as the owner taps them (one at a time or a whole
- * date range), and saves the open nights.
- * Known issues: saving re-reads the calendar first so a booking made in the meantime isn't lost,
- * but it isn't a Firestore transaction; T-03 could make both writes one transaction.
+ * and observes one campsite's calendar, opens and closes nights as the owner taps them, and saves
+ * edits without changing reservations.
+ * Known issues: none.
  */
 package com.example.vipers.ui.campsites
 
@@ -20,8 +19,6 @@ import com.example.vipers.CampApp
 import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.repository.CampsiteRepository
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
@@ -71,54 +68,54 @@ class AvailabilityController(
     var error by mutableStateOf<String?>(null)
         private set
 
-    private var activeLoad: Any? = null
-    private var refreshAfterSave = false
-
-    /** Loads or refreshes the calendar in the background when the screen resumes. */
-    fun loadData() {
-        viewModelScope.launch { fetchData() }
-    }
+    private var savedCalendar: AvailabilityCalendar? = null
+    private var watchingAvailability = false
+    private val draftEdits = mutableMapOf<String, Boolean>()
 
     /**
-     * Loads the calendar and shows the month of [today] on the first visit. Later reads refresh
-     * booked nights while keeping the displayed month and the owner's unsaved edits.
+     * Observes the calendar while the screen is active. The first snapshot shows the month of
+     * [today]. Later snapshots update the saved calendar without changing the local draft.
      */
-    suspend fun fetchData(today: LocalDate = LocalDate.now()) {
-        if (saving) {
-            refreshAfterSave = true
-            return
-        }
-        val request = Any()
-        activeLoad = request
+    suspend fun watchAvailability(today: LocalDate = LocalDate.now()) {
+        watchingAvailability = true
         if (calendar == null) {
             loading = true
             error = null
         }
         try {
-            val latest = campsiteRepository.getAvailability(campsiteId)
-            if (activeLoad !== request) return
-            val current = calendar
-            if (current == null) {
-                calendar = latest
-                month = YearMonth.from(today)
-            } else {
-                calendar = current.copy(
-                    openNights = (current.openNights + latest.heldNights).distinct().sorted(),
-                    heldNights = latest.heldNights,
-                )
+            campsiteRepository.observeAvailability(campsiteId).collect { latest ->
+                if (savedCalendar == null) month = YearMonth.from(today)
+                savedCalendar = latest
+                showDraft()
+                loading = false
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (activeLoad === request && calendar == null) {
-                error = "Unable to load availability."
-            }
+            if (calendar == null) error = "Unable to load availability."
         } finally {
-            if (activeLoad === request) {
-                activeLoad = null
-                loading = false
-            }
+            watchingAvailability = false
+            loading = false
         }
+    }
+
+    private fun showDraft() {
+        calendar = savedCalendar?.withOpenNightEdits(
+            opened = draftEdits.filterValues { it }.keys,
+            closed = draftEdits.filterValues { !it }.keys,
+        )
+    }
+
+    private fun recordEdits(before: AvailabilityCalendar, after: AvailabilityCalendar) {
+        val saved = savedCalendar ?: return
+        val beforeOpen = before.openNights.toSet()
+        val afterOpen = after.openNights.toSet()
+        for (night in (afterOpen - beforeOpen) + (beforeOpen - afterOpen)) {
+            val open = night in afterOpen
+            if (open == saved.isOpen(night)) draftEdits.remove(night)
+            else draftEdits[night] = open
+        }
+        showDraft()
     }
 
     /** Shows the month before the current one. */
@@ -159,6 +156,7 @@ class AvailabilityController(
      * Past nights (before [today]) and booked nights don't change, and [message] says why.
      */
     fun onNightTap(night: String, today: LocalDate = LocalDate.now()) {
+        if (saving) return
         val current = calendar ?: return
         if (current.isPast(night, today)) {
             message = "Past nights can't be changed."
@@ -178,7 +176,7 @@ class AvailabilityController(
             message = "This night is booked. Reject the reservation first to close it."
             return
         }
-        calendar = current.toggle(night, today)
+        recordEdits(current, current.toggle(night, today))
         message = null
     }
 
@@ -191,11 +189,12 @@ class AvailabilityController(
         today: LocalDate,
     ) {
         val closing = !rangeOpens
-        calendar = if (closing) {
+        val edited = if (closing) {
             current.closeRange(start, end, today)
         } else {
             current.openRange(start, end, today)
         }
+        recordEdits(current, edited)
         cancelRange()
         // "yyyy-MM-dd" strings sort in date order, so they can be compared directly
         val first = minOf(start, end)
@@ -211,34 +210,35 @@ class AvailabilityController(
     }
 
     /**
-     * Saves the owner's open nights. It reads the calendar again first and keeps its booked nights
-     * booked and open, so a reservation made while the owner was editing isn't lost, even on a
-     * night the owner just closed. [save] runs this in the background; unit tests call it directly.
+     * Applies the owner's edits to the latest saved calendar. A closure blocked by a reservation
+     * stays in the draft so it can be saved if the night is released.
      */
     suspend fun saveCalendar() {
-        if (saving) return
-        val edited = calendar ?: return
+        if (saving || savedCalendar == null) return
         saving = true
-        refreshAfterSave = activeLoad != null
-        activeLoad = null
         try {
-            val latest = campsiteRepository.getAvailability(campsiteId)
-            // a booked night is always open, even if the owner closed it before it was booked
-            val open = (edited.openNights + latest.heldNights).distinct().sorted()
-            val toSave = latest.copy(campsiteId = campsiteId, openNights = open)
-            campsiteRepository.saveAvailability(toSave)
-            calendar = toSave
-            message = "Availability saved"
+            val closed = draftEdits.filterValues { !it }.keys
+            val saved = campsiteRepository.saveOpenNights(
+                campsiteId,
+                opened = draftEdits.filterValues { it }.keys,
+                closed = closed,
+            )
+            val blockedClosures = closed.intersect(saved.heldNights.toSet())
+            draftEdits.keys.retainAll(blockedClosures)
+            // With a listener, its snapshots may already include newer reservation changes.
+            if (!watchingAvailability) savedCalendar = saved
+            showDraft()
+            message = if (blockedClosures.isEmpty()) {
+                "Availability saved"
+            } else {
+                "Availability saved. Booked nights couldn't be closed."
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             message = "Couldn't save. Check your connection and try again."
         } finally {
             saving = false
-            if (refreshAfterSave) {
-                refreshAfterSave = false
-                if (currentCoroutineContext().isActive) fetchData()
-            }
         }
     }
 
