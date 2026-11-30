@@ -1,8 +1,8 @@
 /*
  * AdminController.kt
  * Loads campsites, user profiles, images, the notification log, and owner-entrant message logs
- * for admin browsing, and removes campsites and user profiles (US 03.01.01, US 03.02.01,
- * US 03.04.01, US 03.05.01, US 03.06.01, US 03.08.01, US 03.12.01).
+ * for admin browsing, and removes campsites, user profiles, and policy-violating owners
+ * (US 03.01.01, US 03.02.01, US 03.04.01, US 03.05.01, US 03.06.01, US 03.07.01, US 03.08.01, US 03.12.01).
  * Known issues: none.
  */
 package com.example.vipers.ui.admin
@@ -273,6 +273,24 @@ class AdminController(
 
     private var removeProfileJob: Job? = null
 
+    /** Whether an owner removal is currently in progress. */
+    var isRemovingOwner by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent owner removal succeeded. */
+    var removeOwnerSuccess by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent owner removal failed. */
+    var removeOwnerFailed by mutableStateOf(false)
+        private set
+
+    /** Error message if owner removal failed, or null. */
+    var removeOwnerError by mutableStateOf<String?>(null)
+        private set
+
+    private var removeOwnerJob: Job? = null
+
     /** Resets removal success and error state. */
     fun clearRemovalState() {
         removeSuccess = false
@@ -289,6 +307,13 @@ class AdminController(
         removeProfileSuccess = false
         removeProfileFailed = false
         removeProfileError = null
+    }
+
+    /** Resets owner removal success and error state. */
+    fun clearOwnerRemovalState() {
+        removeOwnerSuccess = false
+        removeOwnerFailed = false
+        removeOwnerError = null
     }
 
     init {
@@ -527,6 +552,87 @@ class AdminController(
         } finally {
             if (isOwnedLaunch) removeProfileJob = null
             isRemovingProfile = false
+        }
+    }
+
+    /**
+     * Removes policy-violating owner [profile] and their campsites using [DeletionService]
+     * in the background, optionally recording [reason] in entrant notices.
+     * Prevents duplicate removal requests while one is running.
+     */
+    fun removeOwner(profile: UserProfile, reason: String? = null) {
+        if (isRemovingOwner || removeOwnerJob?.isActive == true) return
+        isRemovingOwner = true
+        removeOwnerSuccess = false
+        removeOwnerFailed = false
+        removeOwnerError = null
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            fetchRemoveOwner(profile, reason = reason)
+        }
+        removeOwnerJob = job
+        job.start()
+    }
+
+    /**
+     * Removes policy-violating owner [profile], notifies affected entrants with optional [reason],
+     * removes their campsites and profile, and refreshes admin lists.
+     * Can be called directly from unit tests using runBlocking or runTest.
+     */
+    suspend fun fetchRemoveOwner(
+        profile: UserProfile,
+        reason: String? = null,
+        now: Long = System.currentTimeMillis(),
+        today: LocalDate = LocalDate.now(),
+    ) {
+        val callerJob = currentCoroutineContext()[Job]
+        val isOwnedLaunch = removeOwnerJob != null && callerJob == removeOwnerJob
+        if (isRemovingOwner && !isOwnedLaunch) return
+        isRemovingOwner = true
+        removeOwnerSuccess = false
+        removeOwnerFailed = false
+        removeOwnerError = null
+        try {
+            if (isOwnProfile(profile)) {
+                removeOwnerFailed = true
+                removeOwnerError = "You cannot remove your own profile."
+                return
+            }
+
+            if (profile.id.isBlank()) {
+                removeOwnerFailed = true
+                removeOwnerError = "Unable to remove owner."
+                return
+            }
+
+            val current = profileRepository.getProfile(profile.id)
+            if (current == null) {
+                removeOwnerFailed = true
+                removeOwnerError = "Unable to remove owner."
+                return
+            }
+
+            if (campsiteRepository.getCampsitesByOwner(current.id).isEmpty()) {
+                removeOwnerFailed = true
+                removeOwnerError = "User does not own any active campsites."
+                return
+            }
+
+            val service = deletionService ?: throw IllegalStateException("DeletionService not configured")
+            service.removeOwner(current.id, reason = reason, now = now, today = today)
+            profiles = profiles.filter { it.id != current.id }
+            ownerProfileIds = ownerProfileIds - current.id
+            campsites = campsites.filter { it.ownerId != current.id }
+            fetchProfiles()
+            fetchCampsites()
+            removeOwnerSuccess = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            removeOwnerFailed = true
+            removeOwnerError = "Unable to remove owner."
+        } finally {
+            if (isOwnedLaunch) removeOwnerJob = null
+            isRemovingOwner = false
         }
     }
 
