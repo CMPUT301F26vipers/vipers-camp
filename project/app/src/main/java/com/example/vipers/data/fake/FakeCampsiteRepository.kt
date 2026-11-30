@@ -72,4 +72,10 @@ class FakeCampsiteRepository(initial: List<Campsite> = emptyList()) : CampsiteRe
             campsites[campsiteId] = saved.copy(imageId = null)
         }
     }
+
+    /** Updates the campsite's rating totals after an entrant rates it (US 01.13.01). */
+    fun updateRatingStats(campsiteId: String, ratingSum: Int, ratingCount: Int) {
+        val saved = campsites[campsiteId] ?: return
+        campsites[campsiteId] = saved.copy(ratingSum = ratingSum, ratingCount = ratingCount)
+    }
 }

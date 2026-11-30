@@ -45,6 +45,7 @@ import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.ui.messages.messageTime
 import com.example.vipers.ui.theme.VipersTheme
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test

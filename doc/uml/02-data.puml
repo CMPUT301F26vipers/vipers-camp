@@ -95,6 +95,12 @@ package "domain.repository" {
     suspend deleteImage(id: String)
   }
 
+  interface RatingRepository {
+    suspend getRating(campsiteId: String, userId: String): Rating?
+    suspend rateCampsite(campsiteId: String, userId: String, stars: Int): Rating
+    suspend getRatingsForCampsite(campsiteId: String): List<Rating>
+  }
+
   interface InboxListener {
     onInboxChanged(items: List<Notification>)
     onInboxError()
@@ -149,6 +155,9 @@ package "data.firestore" {
   class FirestoreNotificationRepository {
     db: FirebaseFirestore
   }
+  class FirestoreRatingRepository {
+    db: FirebaseFirestore
+  }
 }
 
 package "data.fake" {
@@ -172,6 +181,10 @@ package "data.fake" {
   class FakeNotificationRepository {
     initial: List<Notification>
   }
+  class FakeRatingRepository {
+    campsiteRepository: FakeCampsiteRepository?
+    initial: List<Rating>
+  }
 }
 
 FirestoreProfileRepository ..|> ProfileRepository
@@ -180,12 +193,14 @@ FirestoreCampsiteRepository ..|> CampsiteRepository
 FirestoreLotteryRepository ..|> LotteryRepository
 FirestoreReservationRepository ..|> ReservationRepository
 FirestoreNotificationRepository ..|> NotificationRepository
+FirestoreRatingRepository ..|> RatingRepository
 
 FakeProfileRepository ..|> ProfileRepository
 FakeCampsiteRepository ..|> CampsiteRepository
 FakeLotteryRepository ..|> LotteryRepository
 FakeReservationRepository ..|> ReservationRepository
 FakeNotificationRepository ..|> NotificationRepository
+FakeRatingRepository ..|> RatingRepository
 
 LotteryRepository ..> JoinWaitingListResult
 LotteryRepository ..> DrawTransactionResult
