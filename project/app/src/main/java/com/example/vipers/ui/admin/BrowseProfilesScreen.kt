@@ -70,9 +70,7 @@ fun BrowseProfilesScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (controller.profiles.isEmpty()) {
-            controller.loadProfiles()
-        }
+        controller.loadProfiles()
     }
 
     val filteredProfiles = controller.profiles.filter {

@@ -1,7 +1,8 @@
 /*
  * ProfileDetailsScreen.kt
- * Displays user profile details and owned campsites for admins (US 03.05.01, mockup A05).
- * Known issues: removing ownership is added in US 03.07.01.
+ * Displays user profile details and owned campsites for admins, with policy-violating owner
+ * removal (US 03.05.01, US 03.07.01, mockups A05, A06).
+ * Known issues: none.
  */
 package com.example.vipers.ui.admin
 
@@ -22,15 +23,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -50,6 +61,18 @@ fun ProfileDetailsScreen(
     onBack: () -> Unit,
     controller: AdminController = viewModel(factory = AdminController.Factory)
 ) {
+    var showRemoveOwnerDialog by remember { mutableStateOf(false) }
+    var removalReason by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(controller.removeOwnerSuccess) {
+        if (controller.removeOwnerSuccess) {
+            showRemoveOwnerDialog = false
+            removalReason = ""
+            controller.clearOwnerRemovalState()
+            onBack()
+        }
+    }
+
     LaunchedEffect(profileId) {
         if (controller.profiles.isEmpty()) {
             controller.loadProfiles()
@@ -62,6 +85,7 @@ fun ProfileDetailsScreen(
     val profile = controller.getProfile(profileId)
     val isOwner = controller.isCampsiteOwner(profileId)
     val ownedCampsites = controller.getCampsitesForOwner(profileId)
+    val canRemoveOwner = profile != null && isOwner && ownedCampsites.isNotEmpty() && !controller.isOwnProfile(profile)
 
     Column(
         modifier = Modifier
@@ -216,10 +240,152 @@ fun ProfileDetailsScreen(
                             }
                         }
                     }
+
+                    if (canRemoveOwner) {
+                        Button(
+                            onClick = {
+                                controller.clearOwnerRemovalState()
+                                removalReason = ""
+                                showRemoveOwnerDialog = true
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("button_remove_owner")
+                        ) {
+                            Text("Remove Owner")
+                        }
+                    }
                 }
             }
         }
     }
+
+    if (showRemoveOwnerDialog && profile != null) {
+        RemoveOwnerDialog(
+            ownerName = profile.name.ifBlank { "Unnamed User" },
+            reason = removalReason,
+            onReasonChange = { removalReason = it },
+            controller = controller,
+            onDismiss = {
+                showRemoveOwnerDialog = false
+                removalReason = ""
+                controller.clearOwnerRemovalState()
+            },
+            onConfirm = {
+                controller.removeOwner(profile, reason = removalReason.ifBlank { null })
+            }
+        )
+    }
+}
+
+/** Confirmation dialog for removing a policy-violating owner (US 03.07.01, mockup A06). */
+@Composable
+private fun RemoveOwnerDialog(
+    ownerName: String,
+    reason: String,
+    onReasonChange: (String) -> Unit,
+    controller: AdminController,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = {
+            if (!controller.isRemovingOwner) {
+                onDismiss()
+            }
+        },
+        title = {
+            Text("Remove owner $ownerName?")
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Removing $ownerName will delete their profile and remove all owned " +
+                        "campsites, cancel their active reservations, and close affected lotteries. " +
+                        "Affected entrants will be notified. This can't be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = onReasonChange,
+                    label = { Text("Reason (optional)") },
+                    placeholder = { Text("Enter policy violation reason") },
+                    enabled = !controller.isRemovingOwner,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("owner_removal_reason_input")
+                )
+
+                if (controller.isRemovingOwner) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .testTag("owner_removal_progress")
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Removing owner…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (controller.removeOwnerFailed) {
+                    Text(
+                        text = controller.removeOwnerError ?: "Unable to remove owner.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .testTag("owner_removal_error")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (!controller.isRemovingOwner) {
+                        onConfirm()
+                    }
+                },
+                enabled = !controller.isRemovingOwner,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("confirm_remove_owner_button")
+            ) {
+                Text("Remove Owner")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                enabled = !controller.isRemovingOwner,
+                modifier = Modifier.testTag("cancel_remove_owner_button")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

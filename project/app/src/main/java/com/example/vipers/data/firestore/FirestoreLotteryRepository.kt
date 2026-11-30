@@ -22,6 +22,7 @@ import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.UpdateLotteryResult
 import com.example.vipers.domain.service.NotificationService
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
@@ -288,6 +289,12 @@ class FirestoreLotteryRepository(
         val doc = lotteries.document(id)
         if (!doc.get().await().exists()) return
         doc.update("removed", true).await()
+    }
+
+    override suspend fun removeCampsiteFromLottery(lotteryId: String, campsiteId: String) {
+        val doc = lotteries.document(lotteryId)
+        if (!doc.get().await().exists()) return
+        doc.update("campsiteIds", FieldValue.arrayRemove(campsiteId)).await()
     }
 
     override suspend fun removeEntry(lotteryId: String, userId: String): Boolean {
