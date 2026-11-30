@@ -270,6 +270,10 @@ package "controllers (ViewModels)" {
     removeSuccess: Boolean
     removeFailed: Boolean
     removeError: String?
+    isRemovingImage: Boolean
+    removeImageSuccess: Boolean
+    removeImageFailed: Boolean
+    removeImageError: String?
     loadCampsites()
     loadProfiles()
     loadImages()
@@ -279,6 +283,9 @@ package "controllers (ViewModels)" {
     removeCampsite(campsite: Campsite)
     suspend fetchRemoveCampsite(campsite: Campsite, now: Long, today: LocalDate)
     clearRemovalState()
+    removeImage(image: ImageAsset)
+    suspend fetchRemoveImage(image: ImageAsset)
+    clearImageRemovalState()
   }
 
   class MessageController <<planned>> #EEEEEE;line:999999;line.dashed;text:777777 {
@@ -313,6 +320,7 @@ package "services" {
   class DeletionService {
     suspend deleteProfile(userId: String, now: Long)
     suspend removeCampsite(campsite: Campsite, now: Long)
+    suspend removeImage(image: ImageAsset)
   }
 }
 
