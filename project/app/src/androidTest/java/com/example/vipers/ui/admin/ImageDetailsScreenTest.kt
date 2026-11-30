@@ -144,6 +144,7 @@ class ImageDetailsScreenTest {
         shouldFail = false
         composeRule.onNodeWithTag("confirm_remove_image_button").performClick()
 
+        composeRule.waitUntil(5_000) { backCalled }
         assertTrue(backCalled)
         assertNull(runBlocking { baseRepo.getImage("img-1") })
         assertNull(runBlocking { campsiteRepo.getCampsite("c1")?.imageId })
