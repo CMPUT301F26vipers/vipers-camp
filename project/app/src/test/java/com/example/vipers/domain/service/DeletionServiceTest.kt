@@ -254,9 +254,10 @@ class DeletionServiceTest {
             // removed, so they're never drawn and show as closed
             assertTrue(lotteries.getLottery("sams-lottery")!!.removed)
             assertTrue(lotteries.getLottery("sams-two-sites")!!.removed)
-            // Alex's lottery still has Alex's own campsite in it
+            // Alex's lottery still has Alex's own campsite in it, with Sam's site detached
             assertEquals(EntryStatus.WAITING, statusOf("shared-lottery", "lee"))
             assertFalse(lotteries.getLottery("shared-lottery")!!.removed)
+            assertEquals(listOf("alex-site"), lotteries.getLottery("shared-lottery")!!.campsiteIds)
         }
 
     @Test
@@ -359,8 +360,11 @@ class DeletionServiceTest {
     @Test
     fun removeOwner_removesProfileAndCampsitesAndNotifiesAffectedEntrantsOnce() = runBlocking {
         // Kim has both an active reservation at sams-site and a WON entry in sams-lottery
-        // Alex is also on sams-two-sites waiting list; Lee opted out of notifications
+        // Alex is also on sams-two-sites waiting list; Pat is opted in on shared-lottery;
+        // Lee opted out of notifications
+        profiles.saveProfile(UserProfile(id = "pat", name = "Pat"))
         lotteries.seedEntry(entry("sams-two-sites", "alex", EntryStatus.WAITING))
+        lotteries.seedEntry(entry("shared-lottery", "pat", EntryStatus.WAITING))
 
         service.removeOwner("sam", reason = "Policy violation", now = now, today = today)
 
@@ -372,15 +376,18 @@ class DeletionServiceTest {
         assertTrue(lotteries.getLottery("sams-lottery")!!.removed)
         assertTrue(lotteries.getLottery("sams-two-sites")!!.removed)
 
-        // Active reservations cancelled; past stay and other owner's lottery preserved
+        // Active reservations cancelled; past stay and other owner's lottery preserved with Sam's site detached
         assertEquals(ReservationStatus.CANCELLED, reservations.getReservation(kimsBooking)!!.status)
         assertEquals(ReservationStatus.CANCELLED, reservations.getReservation(leesBooking)!!.status)
         assertEquals(ReservationStatus.CONFIRMED, reservations.getReservation(kimsPastStay)!!.status)
         assertFalse(lotteries.getLottery("shared-lottery")!!.removed)
+        assertEquals(listOf("alex-site"), lotteries.getLottery("shared-lottery")!!.campsiteIds)
+        assertEquals(EntryStatus.WAITING, statusOf("shared-lottery", "pat"))
+        assertEquals(EntryStatus.WAITING, statusOf("shared-lottery", "lee"))
 
         // Kim gets a single CAMPSITE_REMOVED notice for sams-site (no redundant RESERVATION_CANCELLED)
         // plus one for sams-two-sites (sams-lake); Alex gets one for each campsite in sams-two-sites;
-        // Lee opted out
+        // Pat gets a CAMPSITE_REMOVED notice for sams-site; Lee opted out
         val kimsNotices = notifications.getNotificationsFor("kim")
         assertTrue(kimsNotices.all { it.type == NotificationType.CAMPSITE_REMOVED })
         assertTrue(kimsNotices.none { it.type == NotificationType.RESERVATION_CANCELLED })
@@ -395,6 +402,10 @@ class DeletionServiceTest {
             setOf("removed_campsite_sams-site_alex", "removed_campsite_sams-lake_alex"),
             alexNotices.map { it.id }.toSet(),
         )
+        val patNotices = notifications.getNotificationsFor("pat")
+        assertEquals(listOf("removed_campsite_sams-site_pat"), patNotices.map { it.id })
+        assertEquals(NotificationType.CAMPSITE_REMOVED, patNotices.single().type)
+        assertFalse(patNotices.single().message.contains("lottery", ignoreCase = true))
         assertTrue(notifications.getNotificationsFor("lee").isEmpty())
     }
 

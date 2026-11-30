@@ -238,6 +238,14 @@ class FakeLotteryRepository(
         lotteries[id] = lottery.copy(removed = true)
     }
 
+    override suspend fun removeCampsiteFromLottery(lotteryId: String, campsiteId: String): Unit = mutex.withLock {
+        val lottery = lotteries[lotteryId] ?: return@withLock
+        if (campsiteId !in lottery.campsiteIds) return@withLock
+        lotteries[lotteryId] = lottery.copy(
+            campsiteIds = lottery.campsiteIds.filterNot { it == campsiteId },
+        )
+    }
+
     override suspend fun removeEntry(lotteryId: String, userId: String): Boolean = mutex.withLock {
         val id = LotteryEntry.idFor(lotteryId, userId)
         val entry = entries[id]

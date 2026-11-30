@@ -74,7 +74,6 @@ class DeletionService(
         profileRepository.getProfile(userId) ?: return
 
         val ownedCampsites = campsiteRepository.getCampsitesByOwner(userId)
-        val ownedIds = ownedCampsites.map { it.id }.toSet()
         val ownerReservations = reservationRepository.getReservationsForOwner(userId)
 
         for (campsite in ownedCampsites) {
@@ -83,12 +82,6 @@ class DeletionService(
                 .map { it.userId }
 
             val lotteryEntrants = lotteryRepository.getLotteriesForCampsite(campsite.id)
-                .filter { lottery ->
-                    lottery.ownerId == userId &&
-                        lottery.campsiteIds.all { cid ->
-                            cid in ownedIds || campsiteRepository.getCampsite(cid)?.removed != false
-                        }
-                }
                 .flatMap { lottery ->
                     lotteryRepository.getEntries(lottery.id)
                         .filter { it.status in STILL_IN_LOTTERY && it.userId != userId }
@@ -140,7 +133,7 @@ class DeletionService(
      * stays, as of [today], are kept), with a notice to entrants who get notifications, removes
      * its owner's lotteries once all of their campsites are gone (taking everyone off them),
      * deletes its photo, and marks it removed.
-     * Lotteries made by another owner that also list it are kept.
+     * Lotteries made by another owner have it detached and are kept if another active campsite remains.
      */
     suspend fun removeCampsite(
         campsite: Campsite,
@@ -174,8 +167,10 @@ class DeletionService(
         }
 
         for (lottery in lotteryRepository.getLotteriesForCampsite(campsite.id)) {
-            if (lottery.ownerId == campsite.ownerId && hasNoOtherCampsite(lottery, campsite.id)) {
+            if (hasNoOtherCampsite(lottery, campsite.id)) {
                 removeLottery(lottery)
+            } else {
+                lotteryRepository.removeCampsiteFromLottery(lottery.id, campsite.id)
             }
         }
         campsite.imageId?.let { imageRepository.deleteImage(it) }
