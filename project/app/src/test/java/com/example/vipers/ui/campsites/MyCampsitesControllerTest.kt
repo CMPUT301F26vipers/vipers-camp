@@ -286,19 +286,10 @@ class MyCampsitesControllerTest {
 
     @Test
     fun fetchCampsites_repositoryThrows_setsErrorAndStopsLoading() = runBlocking {
-        val failingRepo = object : CampsiteRepository {
-            override fun newCampsiteId(): String = ""
-            override suspend fun addCampsite(campsite: Campsite): String = ""
-            override suspend fun getCampsite(id: String): Campsite? = null
-            override suspend fun updateCampsite(campsite: Campsite) {}
-            override suspend fun removeCampsite(id: String) {}
+        val failingRepo = object : CampsiteRepository by FakeCampsiteRepository() {
             override suspend fun getCampsitesByOwner(ownerId: String): List<Campsite> {
                 throw RuntimeException("Network disconnected")
             }
-            override suspend fun getAllCampsites(): List<Campsite> = emptyList()
-            override suspend fun getAvailability(campsiteId: String) = AvailabilityCalendar()
-            override suspend fun saveAvailability(calendar: AvailabilityCalendar) {}
-            override suspend fun clearImageIfMatches(campsiteId: String, imageId: String) {}
         }
         val controller = MyCampsitesController(failingRepo, FakeLotteryRepository(), myUserId)
 
