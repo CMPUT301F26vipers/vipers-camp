@@ -298,6 +298,7 @@ class MyCampsitesControllerTest {
             override suspend fun getAllCampsites(): List<Campsite> = emptyList()
             override suspend fun getAvailability(campsiteId: String) = AvailabilityCalendar()
             override suspend fun saveAvailability(calendar: AvailabilityCalendar) {}
+            override suspend fun clearImageIfMatches(campsiteId: String, imageId: String) {}
         }
         val controller = MyCampsitesController(failingRepo, FakeLotteryRepository(), myUserId)
 

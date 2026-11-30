@@ -291,6 +291,7 @@ class AdminController(
         private set
 
     private var removeOwnerJob: Job? = null
+    private val failedOwnerRemovalIds = mutableSetOf<String>()
 
     /** Whether an image removal is currently in progress. */
     var isRemovingImage by mutableStateOf(false)
@@ -637,14 +638,24 @@ class AdminController(
                 return
             }
 
-            if (campsiteRepository.getCampsitesByOwner(current.id).isEmpty()) {
+            if (current.id !in failedOwnerRemovalIds &&
+                campsiteRepository.getCampsitesByOwner(current.id).isEmpty()
+            ) {
                 removeOwnerFailed = true
                 removeOwnerError = "User does not own any active campsites."
                 return
             }
 
             val service = deletionService ?: throw IllegalStateException("DeletionService not configured")
-            service.removeOwner(current.id, reason = reason, now = now, today = today)
+            try {
+                service.removeOwner(current.id, reason = reason, now = now, today = today)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failedOwnerRemovalIds.add(current.id)
+                throw e
+            }
+            failedOwnerRemovalIds.remove(current.id)
             profiles = profiles.filter { it.id != current.id }
             ownerProfileIds = ownerProfileIds - current.id
             campsites = campsites.filter { it.ownerId != current.id }
