@@ -26,7 +26,13 @@ class FirestoreRatingRepository(
         return if (snap.exists()) snap.toRating() else null
     }
 
-    override suspend fun rateCampsite(campsiteId: String, userId: String, stars: Int): Rating {
+    override suspend fun rateCampsite(
+        campsiteId: String,
+        userId: String,
+        stars: Int,
+        reviewText: String?,
+        now: Long,
+    ): Rating {
         require(stars in 1..5) { "Stars must be between 1 and 5" }
         val docId = Rating.docId(campsiteId, userId)
         val ratingDoc = ratings.document(docId)
@@ -46,11 +52,20 @@ class FirestoreRatingRepository(
                 (currentSum + stars) to (currentCount + 1)
             }
 
+            val cleanReview = reviewText?.trim()?.ifEmpty { null }
+            val wasRemoved = ratingSnap.exists() && (ratingSnap.getBoolean("removed") ?: false)
+            val oldReview = if (ratingSnap.exists()) ratingSnap.getString("reviewText") else null
+            val keepRemoved = wasRemoved && (cleanReview == null || cleanReview == oldReview)
+            val savedReview = if (keepRemoved && cleanReview == null) oldReview else cleanReview
+
             val rating = Rating(
                 id = docId,
                 campsiteId = campsiteId,
                 userId = userId,
                 stars = stars,
+                reviewText = savedReview,
+                createdAt = now,
+                removed = keepRemoved,
             )
 
             tx.set(ratingDoc, rating.toMap())
@@ -75,4 +90,7 @@ fun DocumentSnapshot.toRating(): Rating = Rating(
     campsiteId = getString("campsiteId") ?: "",
     userId = getString("userId") ?: "",
     stars = (getLong("stars") ?: 5L).toInt(),
+    reviewText = getString("reviewText"),
+    createdAt = getLong("createdAt") ?: 0L,
+    removed = getBoolean("removed") ?: false,
 )

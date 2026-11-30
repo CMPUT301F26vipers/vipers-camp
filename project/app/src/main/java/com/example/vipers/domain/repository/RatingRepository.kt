@@ -1,7 +1,7 @@
 /*
  * RatingRepository.kt
- * What the app can do with campsite ratings, without saying how they are stored
- * (Repository pattern, US 01.13.01). Stored in the Firestore "ratings" collection.
+ * What the app can do with campsite ratings and reviews, without saying how they are stored
+ * (Repository pattern, US 01.13.01, US 01.13.02). Stored in the Firestore "ratings" collection.
  * Known issues: none.
  */
 package com.example.vipers.domain.repository
@@ -15,10 +15,17 @@ interface RatingRepository {
     suspend fun getRating(campsiteId: String, userId: String): Rating?
 
     /**
-     * Saves or replaces a rating of [stars] (1–5) for [campsiteId] by [userId].
+     * Saves or replaces a rating of [stars] (1–5) and optional [reviewText] for [campsiteId]
+     * by [userId] at timestamp [now].
      * In the same transaction, updates the campsite's ratingSum and ratingCount.
      */
-    suspend fun rateCampsite(campsiteId: String, userId: String, stars: Int): Rating
+    suspend fun rateCampsite(
+        campsiteId: String,
+        userId: String,
+        stars: Int,
+        reviewText: String? = null,
+        now: Long = System.currentTimeMillis(),
+    ): Rating
 
     /** All ratings given to [campsiteId]. */
     suspend fun getRatingsForCampsite(campsiteId: String): List<Rating>

@@ -1,8 +1,8 @@
 /*
  * CampsiteDetailsController.kt
  * The controller (a ViewModel) behind the entrant's Campsite Details screen (mockup E05,
- * US 01.01.05, US 01.01.06). It loads one campsite, finds its lottery that is open for registration,
- * and tracks the entrant's waitlist membership and eligibility to join.
+ * US 01.01.05, US 01.01.06, US 01.13.02). It loads one campsite, finds its lottery that is open
+ * for registration, tracks the entrant's waitlist membership, and loads campsite reviews.
  * Known issues: none.
  */
 package com.example.vipers.ui.campsites
@@ -16,25 +16,49 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.vipers.CampApp
+import com.example.vipers.data.fake.FakeProfileRepository
+import com.example.vipers.data.fake.FakeRatingRepository
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.domain.repository.CampsiteRepository
 import com.example.vipers.domain.repository.LotteryRepository
+import com.example.vipers.domain.repository.ProfileRepository
+import com.example.vipers.domain.repository.RatingRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
- * Loads one campsite and its active lottery for the Campsite Details screen.
- * Takes the [campsiteRepository] and [lotteryRepository] in its constructor so tests can pass
- * fake ones, the [campsiteId] of the campsite to show, and [currentUserId] to determine eligibility.
+ * A review displayed on the Campsite Details screen (mockup E05, US 01.13.02).
+ *
+ * @property id The review/rating document ID ("campsiteId_userId").
+ * @property userId Device ID of the author.
+ * @property authorName The author's display name from [ProfileRepository.getDisplayName].
+ * @property stars The star rating (1 to 5).
+ * @property reviewText The written review text.
+ * @property createdAt Timestamp when the review was posted (ms since epoch).
+ */
+data class CampsiteReviewItem(
+    val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val stars: Int = 5,
+    val reviewText: String = "",
+    val createdAt: Long = 0L,
+)
+
+/**
+ * Loads one campsite, its active lottery, and its reviews for the Campsite Details screen.
+ * Takes the repositories in its constructor so tests can pass fake ones.
  */
 class CampsiteDetailsController(
     private val campsiteRepository: CampsiteRepository,
     private val lotteryRepository: LotteryRepository,
     private val campsiteId: String,
     private val currentUserId: String = "",
+    private val ratingRepository: RatingRepository = FakeRatingRepository(),
+    private val profileRepository: ProfileRepository = FakeProfileRepository(),
 ) : ViewModel() {
 
     /** The campsite, or null until it loads, or if it wasn't found or was removed. */
@@ -47,6 +71,10 @@ class CampsiteDetailsController(
 
     /** The current user's entry in [activeLottery], if any. */
     var userEntry by mutableStateOf<LotteryEntry?>(null)
+        private set
+
+    /** The reviews for this campsite, newest first (mockup E05, US 01.13.02). */
+    var reviews by mutableStateOf<List<CampsiteReviewItem>>(emptyList())
         private set
 
     /**
@@ -167,6 +195,30 @@ class CampsiteDetailsController(
                 }
             }
             campsite = found
+
+            // Load reviews for this campsite (US 01.13.02)
+            try {
+                val allRatings = ratingRepository.getRatingsForCampsite(campsiteId)
+                val visibleRatings = allRatings
+                    .filter { it.hasVisibleReview }
+                    .sortedByDescending { it.createdAt }
+
+                reviews = visibleRatings.map { rating ->
+                    CampsiteReviewItem(
+                        id = rating.id,
+                        userId = rating.userId,
+                        authorName = profileRepository.getDisplayName(rating.userId),
+                        stars = rating.stars,
+                        reviewText = rating.reviewText.orEmpty(),
+                        createdAt = rating.createdAt,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Keep campsite details visible if loading reviews fails
+                reviews = emptyList()
+            }
         } catch (e: CancellationException) {
             // the load was stopped on purpose (the controller is gone), so it didn't fail
             throw e
@@ -187,6 +239,8 @@ class CampsiteDetailsController(
                     lotteryRepository = app.container.lotteryRepository,
                     campsiteId = campsiteId,
                     currentUserId = app.container.deviceId,
+                    ratingRepository = app.container.ratingRepository,
+                    profileRepository = app.container.profileRepository,
                 )
             }
         }
