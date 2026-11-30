@@ -35,14 +35,19 @@ class FakeRatingRepository(
         val diffCount = if (existing == null) 1 else 0
 
         val cleanReview = reviewText?.trim()?.ifEmpty { null }
+        val wasRemoved = existing?.removed ?: false
+        val oldReview = existing?.reviewText
+        val keepRemoved = wasRemoved && (cleanReview == null || cleanReview == oldReview)
+        val savedReview = if (keepRemoved && cleanReview == null) oldReview else cleanReview
+
         val rating = Rating(
             id = id,
             campsiteId = campsiteId,
             userId = userId,
             stars = stars,
-            reviewText = cleanReview,
+            reviewText = savedReview,
             createdAt = now,
-            removed = false,
+            removed = keepRemoved,
         )
         ratings[id] = rating
 

@@ -197,20 +197,27 @@ class CampsiteDetailsController(
             campsite = found
 
             // Load reviews for this campsite (US 01.13.02)
-            val allRatings = ratingRepository.getRatingsForCampsite(campsiteId)
-            val visibleRatings = allRatings
-                .filter { it.hasVisibleReview }
-                .sortedByDescending { it.createdAt }
+            try {
+                val allRatings = ratingRepository.getRatingsForCampsite(campsiteId)
+                val visibleRatings = allRatings
+                    .filter { it.hasVisibleReview }
+                    .sortedByDescending { it.createdAt }
 
-            reviews = visibleRatings.map { rating ->
-                CampsiteReviewItem(
-                    id = rating.id,
-                    userId = rating.userId,
-                    authorName = profileRepository.getDisplayName(rating.userId),
-                    stars = rating.stars,
-                    reviewText = rating.reviewText.orEmpty(),
-                    createdAt = rating.createdAt,
-                )
+                reviews = visibleRatings.map { rating ->
+                    CampsiteReviewItem(
+                        id = rating.id,
+                        userId = rating.userId,
+                        authorName = profileRepository.getDisplayName(rating.userId),
+                        stars = rating.stars,
+                        reviewText = rating.reviewText.orEmpty(),
+                        createdAt = rating.createdAt,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Keep campsite details visible if loading reviews fails
+                reviews = emptyList()
             }
         } catch (e: CancellationException) {
             // the load was stopped on purpose (the controller is gone), so it didn't fail

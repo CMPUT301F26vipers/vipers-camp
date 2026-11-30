@@ -19,6 +19,7 @@ import com.example.vipers.domain.model.Rating
 import com.example.vipers.domain.model.Region
 import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.CampsiteRepository
+import com.example.vipers.domain.repository.RatingRepository
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -524,4 +525,26 @@ class CampsiteDetailsControllerTest {
         assertEquals(1, controller.reviews.size)
         assertEquals("Charlie Brown", controller.reviews[0].authorName)
     }
+
+    @Test
+    fun fetchData_whenRatingRepositoryThrows_keepsCampsiteAndLeavesReviewsEmpty() =
+        runBlocking {
+            val failingRatingRepo = object : RatingRepository by FakeRatingRepository() {
+                override suspend fun getRatingsForCampsite(campsiteId: String): List<Rating> {
+                    throw RuntimeException("Firestore rating error")
+                }
+            }
+            val controller = CampsiteDetailsController(
+                campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+                lotteryRepository = FakeLotteryRepository(),
+                campsiteId = "hinton",
+                ratingRepository = failingRatingRepo,
+            )
+
+            controller.fetchData(now)
+
+            assertNull(controller.error)
+            assertEquals(hinton, controller.campsite)
+            assertTrue(controller.reviews.isEmpty())
+        }
 }
