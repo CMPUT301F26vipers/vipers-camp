@@ -228,9 +228,11 @@ private fun PastTab(
             ) {
                 items(controller.myPast, key = { it.id }) { reservation ->
                     val canRate = reservation.isCompleted(today)
+                    val statusOverride = if (canRate) "Completed" else null
                     MyReservationItem(
                         reservation = reservation,
                         onClick = { onOpenReservation(reservation.id) },
+                        statusOverride = statusOverride,
                         onRate = if (canRate) { { onRateReservation(reservation) } } else null,
                     )
                 }
@@ -258,6 +260,7 @@ private fun TabMessage(text: String) {
 private fun MyReservationItem(
     reservation: Reservation,
     onClick: () -> Unit,
+    statusOverride: String? = null,
     onRate: (() -> Unit)? = null,
 ) {
     Surface(
@@ -300,7 +303,7 @@ private fun MyReservationItem(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                StatusChip(reservation.status)
+                StatusChip(reservation.status, labelOverride = statusOverride)
                 Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
             }
             if (onRate != null) {
@@ -320,16 +323,16 @@ private fun MyReservationItem(
     }
 }
 
-/** A small rounded label with the status: green for Confirmed, red for Rejected, grey otherwise. */
 @Composable
-private fun StatusChip(status: ReservationStatus) {
+internal fun StatusChip(status: ReservationStatus, labelOverride: String? = null) {
     val (textColor, fill) = when (status) {
         ReservationStatus.CONFIRMED -> Primary to GreenFill
         ReservationStatus.REJECTED -> Error to Error.copy(alpha = 0.12f)
         ReservationStatus.CANCELLED -> TextMuted to Divider
     }
+    val label = labelOverride ?: status.name.lowercase().replaceFirstChar { it.uppercase() }
     Text(
-        text = status.name.lowercase().replaceFirstChar { it.uppercase() },
+        text = label,
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.SemiBold,
         color = textColor,

@@ -6,6 +6,7 @@
 package com.example.vipers.data.fake
 
 import com.example.vipers.domain.model.Notification
+import com.example.vipers.domain.model.NotificationType
 import com.example.vipers.domain.repository.InboxListener
 import com.example.vipers.domain.repository.NotificationRepository
 import com.example.vipers.domain.repository.Subscription
@@ -51,6 +52,11 @@ class FakeNotificationRepository(initial: List<Notification> = emptyList()) : No
 
     override suspend fun getNotificationsFor(recipientId: String): List<Notification> = inboxOf(recipientId)
 
+    override suspend fun getOwnerBroadcasts(senderId: String): List<Notification> =
+        notifications.values
+            .filter { it.senderId == senderId && it.type == NotificationType.OWNER_BROADCAST }
+            .sortedByDescending { it.createdAt }
+
     override suspend fun markRead(id: String) {
         val notification = notifications[id] ?: return
         notifications[id] = notification.copy(read = true)
@@ -63,6 +69,9 @@ class FakeNotificationRepository(initial: List<Notification> = emptyList()) : No
         listener.onInboxChanged(inboxOf(recipientId))
         return Subscription { listeners.remove(entry) }
     }
+
+    override suspend fun getAllNotifications(): List<Notification> =
+        notifications.values.sortedByDescending { it.createdAt }
 
     override suspend fun listUnshownOnDevice(recipientId: String): List<Notification> =
         notifications.values

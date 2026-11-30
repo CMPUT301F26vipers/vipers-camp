@@ -163,7 +163,7 @@ class ViewMyPastReservationsTest {
         composeRule.onNodeWithText("Banff Tunnel Mountain").assertIsDisplayed()
         composeRule.onNodeWithText("$dates · 4 guests").assertIsDisplayed()
         composeRule.onNodeWithTag("reservation_status", useUnmergedTree = true)
-            .assertTextEquals("Confirmed")
+            .assertTextEquals("Completed")
     }
 
     @Test

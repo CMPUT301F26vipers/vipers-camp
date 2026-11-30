@@ -6,8 +6,12 @@
  */
 package com.example.vipers.domain.model
 
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.util.Locale
 
 /**
  * A booking of nights at a campsite. Dates are "yyyy-MM-dd" strings.
@@ -78,6 +82,37 @@ data class Reservation(
         } catch (e: DateTimeParseException) {
             false
         }
+    }
+
+    /**
+     * True if it was cancelled by the entrant or rejected by the owner, so it belongs in the
+     * owner's Cancelled tab (US 02.07.03). It doesn't depend on the dates: a cancelled or rejected
+     * reservation stays there whether its nights are past or still ahead.
+     */
+    val isCancelledOrRejected: Boolean
+        get() = status == ReservationStatus.CANCELLED || status == ReservationStatus.REJECTED
+
+    /**
+     * The label the owner's Cancelled tab shows for when this reservation was cancelled or
+     * rejected (US 02.07.03), e.g. "cancelled Apr 22" or "rejected Apr 20". The day is
+     * [statusChangedAt] in [zone], with the month written for [locale]. If [statusChangedAt] was
+     * never set (0), the label is just "cancelled" or "rejected".
+     *
+     * @param zone Time zone the day is worked out in, usually the phone's.
+     * @param locale Locale for the month name.
+     * @return The label, or null if the reservation is CONFIRMED.
+     */
+    fun statusChangeLabel(zone: ZoneId, locale: Locale): String? {
+        val word = when (status) {
+            ReservationStatus.CONFIRMED -> return null
+            ReservationStatus.CANCELLED -> "cancelled"
+            ReservationStatus.REJECTED -> "rejected"
+        }
+        if (statusChangedAt <= 0) return word
+        val day = Instant.ofEpochMilli(statusChangedAt)
+            .atZone(zone)
+            .format(DateTimeFormatter.ofPattern("MMM d", locale))
+        return "$word $day"
     }
 
     /**

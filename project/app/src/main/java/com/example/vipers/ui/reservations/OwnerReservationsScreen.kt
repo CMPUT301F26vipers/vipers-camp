@@ -2,9 +2,11 @@
  * OwnerReservationsScreen.kt
  * The owner's Reservations screen (mockup O14), with Active, Past and Cancelled tabs. The Active
  * tab lists the confirmed reservations at the owner's campsites whose check-out is today or later
- * (US 02.07.01). The Past tab lists the completed stays, most recent first (US 02.07.02).
+ * (US 02.07.01). The Past tab lists the completed stays, most recent first (US 02.07.02). The
+ * Cancelled tab (mockup O14b) lists the reservations cancelled by entrants or rejected by the
+ * owner, most recent first, each marked with which it was and when (US 02.07.03).
  * Tapping a row opens the reservation's details (mockup O15).
- * Known issues: the Cancelled tab (US 02.07.03) is a placeholder.
+ * Known issues: none.
  */
 package com.example.vipers.ui.reservations
 
@@ -46,7 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.vipers.R
-import com.example.vipers.ui.common.Placeholder
+import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.ui.common.TopBar
 import com.example.vipers.ui.theme.Border
 import com.example.vipers.ui.theme.GreenFillStrong
@@ -60,8 +62,8 @@ private enum class ReservationTab(val label: String) {
 }
 
 /**
- * The owner's reservations, split into Active, Past and Cancelled tabs (mockup O14, US 02.07.01,
- * US 02.07.02).
+ * The owner's reservations, split into Active, Past and Cancelled tabs (mockups O14, O14b,
+ * US 02.07.01, US 02.07.02, US 02.07.03).
  *
  * @param onBack Called when the back arrow is tapped.
  * @param onOpenReservation Called with the reservation's ID when its row is tapped.
@@ -116,7 +118,13 @@ fun OwnerReservationsScreen(
                     controller = controller,
                     onOpenReservation = onOpenReservation,
                 )
-            ReservationTab.CANCELLED -> Placeholder("Cancelled reservations are added in US 02.07.03.")
+            ReservationTab.CANCELLED ->
+                ReservationListTab(
+                    rows = controller.cancelledRows,
+                    emptyText = "No cancelled reservations",
+                    controller = controller,
+                    onOpenReservation = onOpenReservation,
+                )
         }
     }
 }
@@ -152,8 +160,9 @@ private fun TabPill(
 
 /**
  * One tab's list: a loading indicator, a message, [emptyText] if [rows] is empty, or the [rows]
- * themselves. Used by the Active tab (US 02.07.01) and the Past tab (US 02.07.02); the loading and
- * error state come from [controller], which loads every tab at once.
+ * themselves. Used by the Active tab (US 02.07.01), the Past tab (US 02.07.02) and the Cancelled
+ * tab (US 02.07.03); the loading and error state come from [controller], which loads every tab at
+ * once.
  */
 @Composable
 private fun ReservationListTab(
@@ -195,7 +204,11 @@ private fun TabMessage(text: String) {
     )
 }
 
-/** One reservation: the entrant's name, then its campsite, dates and guests, as in mockup O14. */
+/**
+ * One reservation: the entrant's name, then its campsite, dates and guests, as in mockup O14. A
+ * cancelled or rejected one shows when that happened instead of the guests, and a status chip, as
+ * in mockup O14b.
+ */
 @Composable
 private fun ReservationRowItem(row: ReservationRow, onClick: () -> Unit) {
     Surface(
@@ -220,10 +233,14 @@ private fun ReservationRowItem(row: ReservationRow, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(row.entrantName, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = "${row.campsiteName} · ${row.datesText} · ${row.guestsText}",
+                    text = listOf(row.campsiteName, row.datesText, row.statusLabel ?: row.guestsText)
+                        .joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            if (row.status != ReservationStatus.CONFIRMED) {
+                StatusChip(row.status)
             }
             Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
         }
