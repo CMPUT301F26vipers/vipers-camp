@@ -524,4 +524,52 @@ class CampsiteDetailsControllerTest {
         assertEquals(1, controller.reviews.size)
         assertEquals("Charlie Brown", controller.reviews[0].authorName)
     }
+
+    @Test
+    fun fetchRemoveReview_success_removesReviewFromReviewsList() = runBlocking {
+        val rating = Rating(
+            id = "hinton_user-1",
+            campsiteId = "hinton",
+            userId = "user-1",
+            stars = 4,
+            reviewText = "Inappropriate review text",
+            createdAt = 1000L,
+        )
+        val ratingRepo = FakeRatingRepository(initial = listOf(rating))
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = ratingRepo,
+        )
+
+        controller.fetchData(now)
+        assertEquals(1, controller.reviews.size)
+
+        val success = controller.fetchRemoveReview("user-1")
+
+        assertTrue(success)
+        assertEquals(0, controller.reviews.size)
+        assertFalse(controller.isRemovingReview)
+        assertNull(controller.removeReviewError)
+
+        val stored = ratingRepo.getRating("hinton", "user-1")
+        assertTrue(stored?.removed == true)
+    }
+
+    @Test
+    fun fetchRemoveReview_failure_setsError() = runBlocking {
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = FakeRatingRepository(),
+        )
+
+        val success = controller.fetchRemoveReview("nonexistent-user")
+
+        assertFalse(success)
+        assertEquals("Couldn't remove review. Try again.", controller.removeReviewError)
+        assertFalse(controller.isRemovingReview)
+    }
 }
