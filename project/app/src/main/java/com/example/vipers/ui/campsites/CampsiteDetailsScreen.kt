@@ -171,6 +171,7 @@ fun CampsiteDetailsScreen(
                 if (isAdmin) {
                     AdminRatingsSection(
                         ratings = controller.ratings,
+                        error = controller.removeRatingError,
                         onRemoveRating = { ratingToRemove = it },
                     )
                 }
@@ -241,6 +242,7 @@ fun CampsiteDetailsScreen(
 @Composable
 private fun AdminRatingsSection(
     ratings: List<CampsiteRatingItem>,
+    error: String? = null,
     onRemoveRating: (CampsiteRatingItem) -> Unit,
 ) {
     Column(
@@ -255,6 +257,17 @@ private fun AdminRatingsSection(
             fontWeight = FontWeight.Bold,
             modifier = Modifier.testTag("admin_ratings_title"),
         )
+
+        if (error != null) {
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .padding(vertical = 4.dp)
+                    .testTag("remove_rating_error"),
+            )
+        }
 
         if (ratings.isEmpty()) {
             Text(

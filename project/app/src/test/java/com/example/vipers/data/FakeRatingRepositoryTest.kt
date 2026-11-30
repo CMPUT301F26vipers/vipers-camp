@@ -155,4 +155,30 @@ class FakeRatingRepositoryTest {
         assertTrue(repo.removeRating("campsite-1", "user-1"))
         assertFalse(repo.removeRating("campsite-1", "user-1"))
     }
+
+    @Test
+    fun rateCampsite_afterRatingRemoved_treatsAsNewRatingAndIncrementsStatsCorrectly() =
+        runBlocking {
+            val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+            val repo = FakeRatingRepository(campsiteRepo)
+
+            // Entrant rates 3 stars
+            repo.rateCampsite("campsite-1", "user-1", 3)
+            var campsite = campsiteRepo.getCampsite("campsite-1")!!
+            assertEquals(3, campsite.ratingSum)
+            assertEquals(1, campsite.ratingCount)
+
+            // Admin removes rating
+            assertTrue(repo.removeRating("campsite-1", "user-1"))
+            campsite = campsiteRepo.getCampsite("campsite-1")!!
+            assertEquals(0, campsite.ratingSum)
+            assertEquals(0, campsite.ratingCount)
+
+            // Entrant rates again with 5 stars: counts as new rating without double subtracting
+            repo.rateCampsite("campsite-1", "user-1", 5)
+            campsite = campsiteRepo.getCampsite("campsite-1")!!
+            assertEquals(5, campsite.ratingSum)
+            assertEquals(1, campsite.ratingCount)
+            assertEquals(5.0, campsite.averageRating(), 0.001)
+        }
 }
