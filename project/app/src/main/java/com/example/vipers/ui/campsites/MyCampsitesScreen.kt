@@ -1,17 +1,18 @@
 /*
  * MyCampsitesScreen.kt
  *
- * The Campsites tab (mockup O01). Displays the list of campsites owned by the current user, each
- * with a small copy of its promo photo (US 02.01.02b). Sent Notifications opens the owner's sent
- * list (US 02.10.02).
+ * The Campsites tab (mockup O01, US 02.03.01). Displays the list of campsites owned by the current
+ * user, each with a small copy of its promo photo (US 02.01.02b) and real lottery status.
+ * Sent Notifications opens the owner's sent list (US 02.10.02).
  *
- * Known issues: Lottery status is currently hardcoded as TBD.
+ * Known issues: none.
  */
 package com.example.vipers.ui.campsites
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +50,6 @@ import com.example.vipers.ui.common.SavedPhoto
 import com.example.vipers.ui.common.TopBar
 import com.example.vipers.ui.theme.Border
 import com.example.vipers.ui.theme.Shapes
-import androidx.compose.material3.ButtonDefaults
 
 /** The user's own campsites. The "+" in the top bar calls [onAddCampsite]. */
 @Composable
@@ -68,24 +70,37 @@ fun MyCampsitesScreen(
             },
         )
 
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
             OutlinedButton(
                 onClick = onOpenReservations,
                 modifier = Modifier.weight(1f).height(50.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.primary,
+                ),
             ) {
-                Text("Reservations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Reservations",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
             }
 
             OutlinedButton(
                 onClick = onOpenSent,
                 modifier = Modifier.weight(1f).height(50.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.primary,
+                ),
             ) {
                 Text(
-                    "Sent Notifications",
+                    text = "Sent Notifications",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -98,16 +113,38 @@ fun MyCampsitesScreen(
         LaunchedEffect(Unit) { viewModel.loadCampsites() }
         val campsites = viewModel.campsites
 
-        if (campsites.isEmpty()) {
-            Placeholder("You haven't listed any campsites yet.")
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(campsites) { campsite ->
-                    CampsiteItem(campsite = campsite, onClick = { onOpenCampsite(campsite.id) })
+        when {
+            viewModel.loading && campsites.isEmpty() && viewModel.error == null -> {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+            viewModel.error != null && campsites.isEmpty() -> {
+                Text(
+                    text = viewModel.error!!,
+                    modifier = Modifier.padding(16.dp),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            campsites.isEmpty() -> {
+                Placeholder("You haven't listed any campsites yet.")
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(campsites) { campsite ->
+                        CampsiteItem(
+                            campsite = campsite,
+                            lotteryStatus = viewModel.lotteryStatuses[campsite.id] ?: "No lottery",
+                            onClick = { onOpenCampsite(campsite.id) },
+                        )
+                    }
                 }
             }
         }
@@ -115,14 +152,19 @@ fun MyCampsitesScreen(
 }
 
 /**
- * Displays a summary card for a single campsite, matching the UI mockups.
- * Includes a placeholder image, the campsite name, its region, and a chevron icon.
+ * Displays a summary card for a single campsite, matching mockup O01.
+ * Includes promo photo thumbnail, campsite name, address and real lottery status, and chevron icon.
  *
  * @param campsite The [Campsite] data object to display.
+ * @param lotteryStatus Current lottery status label (mockup O01).
  * @param onClick Callback triggered when the user taps anywhere on the card.
  */
 @Composable
-fun CampsiteItem(campsite: Campsite, onClick: () -> Unit) {
+fun CampsiteItem(
+    campsite: Campsite,
+    lotteryStatus: String = "No lottery",
+    onClick: () -> Unit,
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
@@ -162,8 +204,11 @@ fun CampsiteItem(campsite: Campsite, onClick: () -> Unit) {
                 )
 
                 Text(
-                    // Updated to address and hardcoded lottery status
-                    text = "${campsite.address} · Lottery status: TBD",
+                    text = if (campsite.address.isNotBlank()) {
+                        "${campsite.address} · Lottery status: $lotteryStatus"
+                    } else {
+                        "Lottery status: $lotteryStatus"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.secondary,
                     maxLines = 1,
