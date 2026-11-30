@@ -594,4 +594,52 @@ class NavigationTest {
         composeRule.onAllNodes(hasTestTag("button_remove_c1")).assertCountEquals(0)
         composeRule.onAllNodes(hasTestTag("confirm_remove_button")).assertCountEquals(0)
     }
+
+    @Test
+    fun adminCanRemoveOwnerFromProfileDetailsAndReturnToUpdatedProfileList() {
+        val admin = UserProfile(id = "test-device", name = "Sam Patel", isAdmin = true)
+        val owner = UserProfile(id = "owner-1", name = "Priya Owner")
+        val entrant = UserProfile(id = "entrant-1", name = "Bob Entrant")
+        val profileRepo = FakeProfileRepository(listOf(admin, owner, entrant))
+        val campsiteRepo = FakeCampsiteRepository(
+            listOf(Campsite(id = "camp-1", ownerId = "owner-1", name = "Priya Ridge")),
+        )
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CampApp
+        app.container = AppContainer(
+            deviceId = "test-device",
+            profileRepository = profileRepo,
+            campsiteRepository = campsiteRepo,
+            lotteryRepository = FakeLotteryRepository(),
+            reservationRepository = FakeReservationRepository(),
+            messageRepository = FakeMessageRepository(),
+            notificationRepository = FakeNotificationRepository(),
+            imageRepository = FakeImageRepository(),
+        )
+
+        startApp(isAdmin = true)
+        tapTab(Routes.ADMIN)
+
+        composeRule.onNodeWithText("Profiles").performClick()
+        assertShown("All Profiles")
+        assertShown("Priya Owner")
+        assertShown("Bob Entrant")
+
+        // Open owner's ProfileDetailsScreen and remove owner with reason
+        composeRule.onNodeWithText("Priya Owner").performClick()
+        assertShown("Profile")
+        composeRule.onNodeWithTag("button_remove_owner").performScrollTo().performClick()
+        assertShown("Remove owner Priya Owner?")
+        composeRule.onNodeWithTag("confirm_remove_owner_button").performClick()
+
+        // Returns to All Profiles and removed owner no longer appears
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("All Profiles").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Priya Owner").fetchSemanticsNodes().isEmpty()
+        }
+        assertShown("Bob Entrant")
+        assert(runBlocking { profileRepo.getProfile("owner-1") == null })
+        assert(runBlocking { campsiteRepo.getCampsite("camp-1")?.removed == true })
+    }
 }

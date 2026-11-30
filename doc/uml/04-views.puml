@@ -76,6 +76,7 @@ package "Other screens (collaborators on the CRC cards)" {
   class OwnerReservationsScreen <<Composable>>
   class OwnerReservationDetailsScreen <<Composable>>
   class BrowseCampsitesScreen <<Composable>>
+  class ProfileDetailsScreen <<Composable>>
 }
 
 package "Planned screens" {
@@ -149,6 +150,7 @@ OwnerReservationsScreen ..> ReservationController
 OwnerReservationDetailsScreen ..> OwnerReservationDetailsController
 BrowseCampsitesScreen ..> AdminController
 BrowseProfilesScreen ..> AdminController
+ProfileDetailsScreen ..> AdminController
 LogsScreen ..> AdminController
 MessageLogConversationScreen ..> AdminController
 MessagesScreen ..> MessageController
@@ -222,5 +224,10 @@ end note
 note bottom of BrowseProfilesScreen
   Remove (A04b) opens a confirmation dialog (A06, US 03.02.01)
   over this screen and removes via AdminController.
+end note
+
+note bottom of ProfileDetailsScreen
+  Remove Owner (A05) opens a confirmation dialog with optional
+  reason (A06, US 03.07.01) and removes via AdminController.
 end note
 @enduml

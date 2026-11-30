@@ -284,6 +284,10 @@ package "controllers (ViewModels)" {
     removeProfileSuccess: Boolean
     removeProfileFailed: Boolean
     removeProfileError: String?
+    isRemovingOwner: Boolean
+    removeOwnerSuccess: Boolean
+    removeOwnerFailed: Boolean
+    removeOwnerError: String?
     loadCampsites()
     loadProfiles()
     loadImages()
@@ -297,6 +301,9 @@ package "controllers (ViewModels)" {
     removeProfile(profile: UserProfile)
     suspend fetchRemoveProfile(profile: UserProfile, now: Long, today: LocalDate)
     clearProfileRemovalState()
+    removeOwner(profile: UserProfile, reason: String?)
+    suspend fetchRemoveOwner(profile: UserProfile, reason: String?, now: Long, today: LocalDate)
+    clearOwnerRemovalState()
   }
 
   class MessageController <<planned>> #EEEEEE;line:999999;line.dashed;text:777777 {
@@ -311,6 +318,7 @@ package "services" {
     suspend markRead(id: String)
     suspend sendDrawResults(result: DrawResult, now: Long)
     suspend prepareReplacementWinNotice(lottery: Lottery, recipientId: String, promotedAt: Long): Notification?
+    suspend sendCampsiteRemovedNotices(campsite: Campsite, recipientIds: List<String>, reason: String?, now: Long)
   }
 
   class LotteryDrawer {
@@ -331,6 +339,7 @@ package "services" {
   class DeletionService {
     suspend deleteProfile(userId: String, now: Long)
     suspend removeCampsite(campsite: Campsite, now: Long)
+    suspend removeOwner(userId: String, reason: String?, now: Long, today: LocalDate)
   }
 }
 
