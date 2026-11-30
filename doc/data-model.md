@@ -419,13 +419,15 @@ the conversation), the title "New message" and the message `<campsite name>: <te
 ### `ratings`: `Rating` (`RatingRepository`)
 Document ID = **`campsiteId_userId`**, so rating again replaces the old rating (US 01.13.01).
 In the same transaction, `ratingSum` and `ratingCount` on the campsite are updated (subtracting
-the old stars on updates).
+the old stars on updates). An admin can remove a rating (US 03.09.01), which marks `removed = true`
+and subtracts its stars and decrements `ratingCount` in the same transaction.
 
 | Field | Type | Notes |
 |---|---|---|
 | id | string | `campsiteId_userId` |
 | campsiteId, userId | string | |
 | stars | number | 1–5 |
+| removed | boolean | true if removed by an admin (US 03.09.01) |
 
 ### `images`: `ImageAsset` (`ImageRepository`)
 One document per uploaded photo (US 02.01.02b). The photo itself is saved **in the document** as
