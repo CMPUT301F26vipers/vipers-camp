@@ -222,9 +222,33 @@ class ReservationDetailsScreenTest {
         composeRule.onNodeWithTag("detail_cancelled_banner")
             .assertIsDisplayed()
             .assertTextContains("Cancelled on", substring = true)
+            .assertTextContains("· the nights were released", substring = true)
         composeRule.onNodeWithTag("button_message_owner").assertDoesNotExist()
         composeRule.onNodeWithTag("button_cancel_reservation").assertDoesNotExist()
         composeRule.onNodeWithTag("button_download_csv").assertIsDisplayed()
+    }
+
+    @Test
+    fun cancelledReservationWithoutTimestampShowsCancelledBanner() {
+        val cancelled = reservation.copy(
+            status = ReservationStatus.CANCELLED,
+            statusChangedAt = 0L,
+        )
+        val controller = controllerFor(cancelled.id, "sam", cancelled)
+        composeRule.setContent {
+            VipersTheme {
+                ReservationDetailsScreen(
+                    reservationId = cancelled.id,
+                    onBack = {},
+                    onMessage = {},
+                    controller = controller,
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("detail_cancelled_banner")
+            .assertIsDisplayed()
+            .assertTextEquals("Cancelled · the nights were released")
     }
 
     @Test

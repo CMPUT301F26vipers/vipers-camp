@@ -250,6 +250,7 @@ class ReceiveCancellationConfirmationTest {
         composeRule.onNodeWithTag("detail_cancelled_banner")
             .assertIsDisplayed()
             .assertTextContains("Cancelled on", substring = true)
+            .assertTextContains("· the nights were released", substring = true)
 
         // Mockup E15b: neither Message Owner nor Cancel Reservation is present
         composeRule.onNodeWithTag("button_message_owner").assertDoesNotExist()

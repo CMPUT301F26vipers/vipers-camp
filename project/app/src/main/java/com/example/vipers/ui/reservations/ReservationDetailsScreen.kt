@@ -248,8 +248,9 @@ private fun ReservationContent(
         }
 
         if (cancelled) {
+            val bannerDateText = formatCancelledDate(reservation.statusChangedAt)
             Text(
-                text = "Cancelled on " + formatCancelledDate(reservation.statusChangedAt),
+                text = "$bannerDateText · the nights were released",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = TextMuted,
@@ -296,7 +297,7 @@ private fun ReservationContent(
                     value = reservation.status.name.lowercase()
                         .replaceFirstChar { it.uppercase() },
                     tag = "detail_status",
-                    valueColor = if (rejected) Error else Color.Unspecified,
+                    valueColor = if (rejected || cancelled) Error else Color.Unspecified,
                     isLast = reason == null,
                 )
                 if (reason != null) {

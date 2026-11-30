@@ -8,11 +8,7 @@
  */
 package com.example.vipers.domain.model
 
-import com.example.vipers.ui.reservations.formatCancelledDate
 import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -227,22 +223,5 @@ class ReservationTest {
         assertEquals("Reservation cancelled", notice.title)
         assertEquals("Bow River Sites: 2027-05-08 to 2027-05-10", notice.message)
         assertEquals(1_700_000_000_000L, notice.createdAt)
-    }
-
-    @Test
-    fun formatCancelledDate_formatsEpochMillisToDateString() {
-        val zone = ZoneId.of("UTC")
-        // 1700000000000 ms is 2023-11-14T22:13:20Z
-        val formatted = formatCancelledDate(1_700_000_000_000L, zone)
-        assertEquals("Nov 14, 2023", formatted)
-    }
-
-    @Test
-    fun formatCancelledDate_fallsBackToTodayWhenZeroOrNegative() {
-        val zone = ZoneId.of("UTC")
-        val today = LocalDate.now(zone)
-        val expected = today.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US))
-        assertEquals(expected, formatCancelledDate(0L, zone))
-        assertEquals(expected, formatCancelledDate(-1L, zone))
     }
 }

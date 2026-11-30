@@ -65,19 +65,18 @@ fun formatStayDates(checkIn: String, checkOut: String): String =
 fun formatGuests(groupSize: Int): String = if (groupSize == 1) "1 guest" else "$groupSize guests"
 
 /**
- * Formats a cancellation timestamp (in milliseconds since 1970) as "MMM d, yyyy" for the
- * Cancelled on banner (US 01.07.02, mockup E15b). Falls back to today if the timestamp is
+ * Formats a cancellation timestamp (in milliseconds since 1970) as "Cancelled on MMM d, yyyy"
+ * for the banner (US 01.07.02, mockup E15b). Falls back to "Cancelled" if the timestamp is
  * not positive.
  */
 fun formatCancelledDate(
     timestamp: Long,
     zone: ZoneId = ZoneId.systemDefault(),
-): String {
-    val date = if (timestamp > 0L) {
-        Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
+): String =
+    if (timestamp > 0L) {
+        val date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
+        "Cancelled on ${date.format(MONTH_DAY_YEAR)}"
     } else {
-        LocalDate.now(zone)
+        "Cancelled"
     }
-    return date.format(MONTH_DAY_YEAR)
-}
 
