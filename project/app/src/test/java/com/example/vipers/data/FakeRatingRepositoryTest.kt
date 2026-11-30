@@ -1,7 +1,7 @@
 /*
  * FakeRatingRepositoryTest.kt
- * Unit tests for FakeRatingRepository (US 01.13.01): saving new ratings, replacing existing
- * ratings (document ID campsiteId_userId), and updating the campsite's rating totals.
+ * Unit tests for FakeRatingRepository (US 01.13.01, US 03.09.01): saving new ratings,
+ * replacing existing ratings, removing ratings, and updating the campsite's rating totals.
  * Known issues: none.
  */
 package com.example.vipers.data
@@ -12,6 +12,7 @@ import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.Rating
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -101,5 +102,57 @@ class FakeRatingRepositoryTest {
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message!!.contains("1 and 5"))
         }
+    }
+
+    @Test
+    fun removeRating_removesRatingAndDecrementsCampsiteRatingStats() = runBlocking {
+        val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+        val repo = FakeRatingRepository(campsiteRepo)
+
+        repo.rateCampsite("campsite-1", "user-1", 4)
+        repo.rateCampsite("campsite-1", "user-2", 5)
+
+        val initialCampsite = campsiteRepo.getCampsite("campsite-1")!!
+        assertEquals(9, initialCampsite.ratingSum)
+        assertEquals(2, initialCampsite.ratingCount)
+
+        val removed = repo.removeRating("campsite-1", "user-1")
+        assertTrue(removed)
+
+        // campsite totals updated in transaction
+        val updatedCampsite = campsiteRepo.getCampsite("campsite-1")!!
+        assertEquals(5, updatedCampsite.ratingSum)
+        assertEquals(1, updatedCampsite.ratingCount)
+        assertEquals(5.0, updatedCampsite.averageRating(), 0.001)
+
+        // rating no longer returned by getRating
+        assertNull(repo.getRating("campsite-1", "user-1"))
+
+        // active ratings only include user-2
+        val activeRatings = repo.getRatingsForCampsite("campsite-1")
+        assertEquals(1, activeRatings.size)
+        assertEquals("user-2", activeRatings[0].userId)
+
+        // includeRemoved = true includes the removed rating
+        val allRatings = repo.getRatingsForCampsite("campsite-1", includeRemoved = true)
+        assertEquals(2, allRatings.size)
+        assertTrue(allRatings.first { it.userId == "user-1" }.removed)
+    }
+
+    @Test
+    fun removeRating_whenNotFound_returnsFalse() = runBlocking {
+        val repo = FakeRatingRepository()
+        val result = repo.removeRating("nonexistent-campsite", "user-1")
+        assertFalse(result)
+    }
+
+    @Test
+    fun removeRating_whenAlreadyRemoved_returnsFalse() = runBlocking {
+        val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+        val repo = FakeRatingRepository(campsiteRepo)
+
+        repo.rateCampsite("campsite-1", "user-1", 3)
+        assertTrue(repo.removeRating("campsite-1", "user-1"))
+        assertFalse(repo.removeRating("campsite-1", "user-1"))
     }
 }
