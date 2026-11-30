@@ -81,4 +81,29 @@ class RatingTest {
         )
         assertFalse(removedReview.hasVisibleReview)
     }
+
+    @Test
+    fun canReviewBeRemovedBy_onlyAllowsAdminWhenReviewIsVisible() {
+        val visibleRating = Rating(
+            id = "c1_u1",
+            reviewText = "Policy violating review",
+            removed = false,
+        )
+        assertTrue(visibleRating.canReviewBeRemovedBy(isAdmin = true))
+        assertFalse(visibleRating.canReviewBeRemovedBy(isAdmin = false))
+
+        val alreadyRemovedRating = Rating(
+            id = "c1_u1",
+            reviewText = "Already removed review",
+            removed = true,
+        )
+        assertFalse(alreadyRemovedRating.canReviewBeRemovedBy(isAdmin = true))
+
+        val ratingWithoutReview = Rating(
+            id = "c1_u1",
+            reviewText = null,
+            removed = false,
+        )
+        assertFalse(ratingWithoutReview.canReviewBeRemovedBy(isAdmin = true))
+    }
 }

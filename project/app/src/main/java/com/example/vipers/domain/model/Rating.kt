@@ -31,6 +31,9 @@ data class Rating(
     val hasVisibleReview: Boolean
         get() = !removed && !reviewText.isNullOrBlank()
 
+    /** True if this review can be removed by an administrator (US 03.10.01). */
+    fun canReviewBeRemovedBy(isAdmin: Boolean): Boolean = isAdmin && hasVisibleReview
+
     /** Turns a [Rating] into document fields for Firestore. */
     fun toMap(): Map<String, Any?> = mapOf(
         "id" to id,
