@@ -1,8 +1,8 @@
 /*
  * AdminController.kt
  * Loads campsites, user profiles, images, the notification log, and owner-entrant message logs
- * for admin browsing, and removes campsites and user profiles (US 03.01.01, US 03.02.01,
- * US 03.04.01, US 03.05.01, US 03.06.01, US 03.08.01, US 03.12.01).
+ * for admin browsing, and removes campsites, user profiles, and images (US 03.01.01, US 03.02.01,
+ * US 03.03.01, US 03.04.01, US 03.05.01, US 03.06.01, US 03.08.01, US 03.12.01).
  * Known issues: none.
  */
 package com.example.vipers.ui.admin
@@ -273,6 +273,24 @@ class AdminController(
 
     private var removeProfileJob: Job? = null
 
+    /** Whether an image removal is currently in progress. */
+    var isRemovingImage by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent image removal succeeded. */
+    var removeImageSuccess by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent image removal failed. */
+    var removeImageFailed by mutableStateOf(false)
+        private set
+
+    /** Error message if image removal failed, or null. */
+    var removeImageError by mutableStateOf<String?>(null)
+        private set
+
+    private var removeImageJob: Job? = null
+
     /** Resets removal success and error state. */
     fun clearRemovalState() {
         removeSuccess = false
@@ -289,6 +307,13 @@ class AdminController(
         removeProfileSuccess = false
         removeProfileFailed = false
         removeProfileError = null
+    }
+
+    /** Resets image removal success and error state. */
+    fun clearImageRemovalState() {
+        removeImageSuccess = false
+        removeImageFailed = false
+        removeImageError = null
     }
 
     init {
@@ -589,6 +614,67 @@ class AdminController(
 
     private fun genericImageLabel(ownerType: String): String {
         return if (ownerType == ImageAsset.OWNER_CAMPSITE) "Campsite photo" else "Profile photo"
+    }
+
+    /**
+     * Removes [image] using [DeletionService] in the background.
+     * Prevents duplicate removal requests while one is running.
+     */
+    fun removeImage(image: ImageAsset) {
+        if (isRemovingImage || removeImageJob?.isActive == true) return
+        isRemovingImage = true
+        removeImageSuccess = false
+        removeImageFailed = false
+        removeImageError = null
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            fetchRemoveImage(image)
+        }
+        removeImageJob = job
+        job.start()
+    }
+
+    /**
+     * Removes [image] and clears any matching owner reference.
+     * Can be called directly from unit tests using runBlocking or runTest.
+     */
+    suspend fun fetchRemoveImage(image: ImageAsset) {
+        val callerJob = currentCoroutineContext()[Job]
+        val isOwnedLaunch = removeImageJob != null && callerJob == removeImageJob
+        if (isRemovingImage && !isOwnedLaunch) return
+        isRemovingImage = true
+        removeImageSuccess = false
+        removeImageFailed = false
+        removeImageError = null
+        try {
+            if (image.id.isBlank()) {
+                removeImageFailed = true
+                removeImageError = "Unable to remove image."
+                return
+            }
+
+            val repo = imageRepository ?: throw IllegalStateException("ImageRepository not configured")
+            val current = repo.getImage(image.id)
+            if (current == null) {
+                removeImageFailed = true
+                removeImageError = "Unable to remove image."
+                return
+            }
+
+            val service = deletionService ?: throw IllegalStateException("DeletionService not configured")
+            service.removeImage(current)
+            removeImageSuccess = true
+            images = images.filter { it.id != current.id }
+            imageOwnerNames = imageOwnerNames - current.id
+            fetchImages()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            removeImageFailed = true
+            removeImageError = "Unable to remove image."
+        } finally {
+            if (isOwnedLaunch) removeImageJob = null
+            isRemovingImage = false
+        }
     }
 
     /** Returns the conversation with the given [reservationId], or null if not found. */

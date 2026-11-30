@@ -459,6 +459,10 @@ new library.
 - **Replacing or removing a photo:** save the new `imageId` (or `null`) first, then
   `deleteImage(oldId)`. Profile photos use `ProfileRepository.setPhoto` instead, which does it
   all in one batch. An image never changes once saved; a new photo gets a new ID.
+- **Admin image removal (US 03.03.01):** `CampsiteRepository.clearImageIfMatches` and
+  `ProfileRepository.clearImageIfMatches` run a Firestore transaction that clears the owner's
+  `imageId` only if it still equals the target image ID (preserving all other fields and leaving
+  concurrently replaced photos untouched) and deletes the `images` document atomically.
 - `getAllImages()` lists every image, newest first, for the admin image browser (US 03.06.01).
 
 ## Adding to a repository
