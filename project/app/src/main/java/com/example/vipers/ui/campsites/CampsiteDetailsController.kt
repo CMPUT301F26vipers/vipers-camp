@@ -1,8 +1,9 @@
 /*
  * CampsiteDetailsController.kt
  * The controller (a ViewModel) behind the entrant's Campsite Details screen (mockup E05,
- * US 01.01.05, US 01.01.06, US 01.13.02). It loads one campsite, finds its lottery that is open
- * for registration, tracks the entrant's waitlist membership, and loads campsite reviews.
+ * US 01.01.05, US 01.01.06, US 01.13.02, US 03.09.01, US 03.10.01). It loads one campsite,
+ * finds its lottery that is open for registration, tracks waitlist membership, and manages
+ * campsite reviews and admin rating removal.
  * Known issues: none.
  */
 package com.example.vipers.ui.campsites
@@ -39,6 +40,23 @@ import kotlinx.coroutines.launch
  * @property reviewText The written review text.
  * @property createdAt Timestamp when the review was posted (ms since epoch).
  */
+/**
+ * A rating item displayed on Campsite Details for admins (US 03.09.01).
+ *
+ * @property id The rating document ID ("campsiteId_userId").
+ * @property userId Device ID of the entrant who rated.
+ * @property authorName The author's display name from [ProfileRepository.getDisplayName].
+ * @property stars The star rating (1 to 5).
+ * @property ratingRemoved Whether the rating was marked removed.
+ */
+data class CampsiteRatingItem(
+    val id: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val stars: Int = 5,
+    val ratingRemoved: Boolean = false,
+)
+
 data class CampsiteReviewItem(
     val id: String = "",
     val userId: String = "",
@@ -77,6 +95,47 @@ class CampsiteDetailsController(
     var otherOpenLotteries by mutableStateOf<List<Lottery>>(emptyList())
         private set
 
+    /** The ratings for this campsite (US 03.09.01). */
+    var ratings by mutableStateOf<List<CampsiteRatingItem>>(emptyList())
+        private set
+
+    /** True while a rating is being removed by an admin. */
+    var isRemovingRating by mutableStateOf(false)
+        private set
+
+    /** Error message if removing a rating failed. */
+    var removeRatingError by mutableStateOf<String?>(null)
+        private set
+
+    /** Removes a rating given by [userId] as an administrator (US 03.09.01). */
+    fun removeRating(userId: String) {
+        viewModelScope.launch { fetchRemoveRating(userId) }
+    }
+
+    /**
+     * Removes the rating for [userId] via [ratingRepository] in a transaction,
+     * updates campsite rating totals, and refreshes the local ratings list.
+     */
+    suspend fun fetchRemoveRating(userId: String): Boolean {
+        isRemovingRating = true
+        removeRatingError = null
+        try {
+            val success = ratingRepository.removeRating(campsiteId, userId)
+            if (success) {
+                campsite = campsiteRepository.getCampsite(campsiteId)?.takeIf { !it.removed }
+                ratings = ratings.filter { it.userId != userId }
+                reviews = reviews.filter { it.userId != userId }
+            }
+            return success
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            removeRatingError = "Couldn't remove rating. Check your connection and try again."
+            return false
+        } finally {
+            isRemovingRating = false
+        }
+    }
     /** The reviews for this campsite, newest first (mockup E05, US 01.13.02). */
     var reviews by mutableStateOf<List<CampsiteReviewItem>>(emptyList())
         private set
@@ -134,7 +193,8 @@ class CampsiteDetailsController(
     /** True if the current user is already on the waiting list. */
     val isJoined: Boolean
         get() = userEntry?.status == EntryStatus.WAITING ||
-            (currentUserId.isNotBlank() && activeLottery?.waitingUserIds?.contains(currentUserId) == true)
+            (currentUserId.isNotBlank() &&
+                activeLottery?.waitingUserIds?.contains(currentUserId) == true)
 
     /** True if the active lottery has a waitlist limit and it has reached or exceeded it. */
     val isFull: Boolean
@@ -152,7 +212,8 @@ class CampsiteDetailsController(
 
     /** True if the entrant is eligible to join the active lottery. */
     val canJoin: Boolean
-        get() = activeLottery != null && activeLottery?.drawnAt == null && !isOwner && !isJoined && !isFull
+        get() = activeLottery != null && activeLottery?.drawnAt == null &&
+            !isOwner && !isJoined && !isFull
 
     /** True while the campsite is loading. */
     var loading by mutableStateOf(true)
@@ -194,7 +255,9 @@ class CampsiteDetailsController(
                     .filter { it.drawnAt != null }
                     .mapNotNull { lottery ->
                         val entry = lotteryRepository.getEntry(lottery.id, currentUserId)
-                        if (entry != null && entry.status == EntryStatus.WON && (entry.canReserve(lottery, now) || !entry.isExpired(lottery, now))) {
+                        if (entry != null && entry.status == EntryStatus.WON &&
+                            (entry.canReserve(lottery, now) || !entry.isExpired(lottery, now))
+                        ) {
                             lottery to entry
                         } else {
                             null
@@ -224,7 +287,10 @@ class CampsiteDetailsController(
                             .filter { it.drawnAt != null }
                             .mapNotNull { lottery ->
                                 val entry = lotteryRepository.getEntry(lottery.id, currentUserId)
-                                if (entry != null && (entry.status == EntryStatus.WON || entry.status == EntryStatus.LOST)) {
+                                if (entry != null &&
+                                    (entry.status == EntryStatus.WON ||
+                                        entry.status == EntryStatus.LOST)
+                                ) {
                                     lottery to entry
                                 } else {
                                     null
@@ -241,9 +307,19 @@ class CampsiteDetailsController(
             otherOpenLotteries = openLotteries.filter { it.id != activeLottery?.id }
             campsite = found
 
-            // Load reviews for this campsite (US 01.13.02)
+            // Load ratings and reviews for this campsite (US 01.13.02, US 03.09.01)
             try {
                 val allRatings = ratingRepository.getRatingsForCampsite(campsiteId)
+                ratings = allRatings.map { rating ->
+                    CampsiteRatingItem(
+                        id = rating.id,
+                        userId = rating.userId,
+                        authorName = profileRepository.getDisplayName(rating.userId),
+                        stars = rating.stars,
+                        ratingRemoved = rating.ratingRemoved,
+                    )
+                }
+
                 val visibleRatings = allRatings
                     .filter { it.hasVisibleReview }
                     .sortedByDescending { it.createdAt }
@@ -261,7 +337,8 @@ class CampsiteDetailsController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Keep campsite details visible if loading reviews fails
+                // Keep campsite details visible if loading ratings/reviews fails
+                ratings = emptyList()
                 reviews = emptyList()
             }
         } catch (e: CancellationException) {

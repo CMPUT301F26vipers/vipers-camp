@@ -9,6 +9,9 @@
  */
 package com.example.vipers.ui.campsites
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.Surface
+import com.example.vipers.ui.theme.Border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -88,6 +91,7 @@ fun CampsiteDetailsScreen(
 ) {
     var showRateDialog by remember { mutableStateOf(false) }
     var reviewToRemove by remember { mutableStateOf<CampsiteReviewItem?>(null) }
+    var ratingToRemove by remember { mutableStateOf<CampsiteRatingItem?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -178,6 +182,14 @@ fun CampsiteDetailsScreen(
                     onRemoveReview = { reviewToRemove = it },
                 )
 
+                if (isAdmin) {
+                    AdminRatingsSection(
+                        ratings = controller.ratings,
+                        error = controller.removeRatingError,
+                        onRemoveRating = { ratingToRemove = it },
+                    )
+                }
+
                 if (reviewToRemove != null) {
                     AlertDialog(
                         onDismissRequest = { reviewToRemove = null },
@@ -224,6 +236,53 @@ fun CampsiteDetailsScreen(
                     )
                 }
 
+                if (ratingToRemove != null) {
+                    AlertDialog(
+                        onDismissRequest = { ratingToRemove = null },
+                        title = {
+                            Text(
+                                "Remove rating?",
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("dialog_remove_rating_title"),
+                            )
+                        },
+                        text = {
+                            Text(
+                                "Are you sure you want to remove this rating? The campsite's " +
+                                    "average rating will be updated.",
+                                modifier = Modifier.testTag("dialog_remove_rating_text"),
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    val target = ratingToRemove
+                                    if (target != null) {
+                                        controller.removeRating(target.userId)
+                                        ratingToRemove = null
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                ),
+                                modifier = Modifier.testTag("confirm_remove_rating_button"),
+                            ) {
+                                Text("Remove")
+                            }
+                        },
+                        dismissButton = {
+                            OutlinedButton(
+                                onClick = { ratingToRemove = null },
+                                modifier = Modifier.testTag("cancel_remove_rating_button"),
+                            ) {
+                                Text("Cancel")
+                            }
+                        },
+                        modifier = Modifier.testTag("dialog_remove_rating"),
+                    )
+                }
+
                 if (showRateDialog) {
                     RateCampsiteDialog(
                         campsiteName = campsite.name,
@@ -234,6 +293,108 @@ fun CampsiteDetailsScreen(
                         },
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Displays campsite ratings with Remove actions for admins (US 03.09.01). */
+@Composable
+private fun AdminRatingsSection(
+    ratings: List<CampsiteRatingItem>,
+    error: String? = null,
+    onRemoveRating: (CampsiteRatingItem) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_ratings_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Ratings",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.testTag("admin_ratings_title"),
+        )
+
+        if (error != null) {
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .padding(vertical = 4.dp)
+                    .testTag("remove_rating_error"),
+            )
+        }
+
+        if (ratings.isEmpty()) {
+            Text(
+                text = "No ratings yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextMuted,
+                modifier = Modifier
+                    .padding(vertical = 4.dp)
+                    .testTag("no_ratings_text"),
+            )
+        } else {
+            for (item in ratings) {
+                AdminRatingItemCard(
+                    rating = item,
+                    onRemove = { onRemoveRating(item) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminRatingItemCard(
+    rating: CampsiteRatingItem,
+    onRemove: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("rating_item_${rating.userId}"),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, color = Border),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(12.dp)
+                .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = rating.authorName.ifBlank { "Anonymous" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("rating_author_${rating.userId}"),
+                )
+                Text(
+                    text = "★ ${rating.stars} / 5",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFF5A623),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("rating_stars_${rating.userId}"),
+                )
+            }
+
+            Button(
+                onClick = onRemove,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("button_remove_rating_${rating.userId}"),
+            ) {
+                Text("Remove")
             }
         }
     }
