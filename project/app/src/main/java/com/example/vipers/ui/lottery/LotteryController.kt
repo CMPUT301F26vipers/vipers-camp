@@ -78,8 +78,24 @@ class LotteryController(
     var ownedCampsites by mutableStateOf<List<Campsite>>(emptyList())
         private set
 
-    /** Currently selected campsite IDs for this lottery (US 02.04.02). */
+    /** Currently selected campsite IDs owned by [ownerId] for this lottery (US 02.04.02). */
     var selectedCampsiteIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** Accepted co-owner campsites already in this lottery during Edit (read-only for creator, US 02.04.08). */
+    var acceptedCoOwnerCampsites by mutableStateOf<List<Campsite>>(emptyList())
+        private set
+
+    /** Active campsites owned by other owners that can be invited to this lottery (US 02.04.08). */
+    var invitableCampsites by mutableStateOf<List<Campsite>>(emptyList())
+        private set
+
+    /** Selected campsite IDs (other owners') to invite or already pending (US 02.04.08). */
+    var selectedInviteCampsiteIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** Invite campsite IDs that were already pending when Edit opened (locked on form). */
+    var pendingInviteCampsiteIds by mutableStateOf<Set<String>>(emptySet())
         private set
 
     /** Loaded availability calendars keyed by campsite ID. */
@@ -94,9 +110,9 @@ class LotteryController(
     var calendarLoadError by mutableStateOf<String?>(null)
         private set
 
-    /** True when any currently selected campsite is missing a loaded availability calendar. */
+    /** True when any currently selected or invited campsite is missing a loaded availability calendar. */
     val hasMissingSelectedCalendars: Boolean
-        get() = orderedSelectedCampsiteIds().any { it !in calendarsByCampsiteId }
+        get() = orderedValidationCampsiteIds().any { it !in calendarsByCampsiteId }
 
     /** Offered nights that are unavailable at one or more selected campsites. */
     var conflictingNights by mutableStateOf<Set<String>>(emptySet())
@@ -223,10 +239,15 @@ class LotteryController(
                 error = "Campsite not found or you do not own it."
             } else {
                 val activeOwned = loadActiveOwnedCampsites()
+                val invitable = loadInvitableCampsites()
                 val calendar = campsiteRepository.getAvailability(campsiteId)
                 if (selectionVersion != version) return
                 val mergedOwned = (listOf(result) + activeOwned).distinctBy { it.id }
                 ownedCampsites = mergedOwned
+                invitableCampsites = invitable
+                acceptedCoOwnerCampsites = emptyList()
+                selectedInviteCampsiteIds = emptySet()
+                pendingInviteCampsiteIds = emptySet()
                 campsite = result
                 selectedCampsiteIds = setOf(campsiteId)
                 calendarsByCampsiteId = mapOf(campsiteId to calendar)
@@ -240,7 +261,11 @@ class LotteryController(
                 campsite = null
                 availability = null
                 ownedCampsites = emptyList()
+                invitableCampsites = emptyList()
+                acceptedCoOwnerCampsites = emptyList()
                 selectedCampsiteIds = emptySet()
+                selectedInviteCampsiteIds = emptySet()
+                pendingInviteCampsiteIds = emptySet()
                 calendarsByCampsiteId = emptyMap()
                 loadFailed = true
                 error = "Unable to load campsite availability."
@@ -256,11 +281,12 @@ class LotteryController(
     }
 
     /**
-     * Loads the existing lottery with [lotteryId] for editing (US 02.04.02, 02.04.06).
+     * Loads the existing lottery with [lotteryId] for editing by its creator (US 02.04.02, 02.04.06,
+     * 02.04.08).
      *
-     * Validates owner identity, loads the owner's active campsites and their availability
-     * calendars, preselects stored eligible campsites while flagging any stored IDs that are no
-     * longer owned or active without leaking foreign details, and evaluates read-only state.
+     * Validates creator identity, loads the creator's active campsites and other owners' invitable
+     * campsites, preserves accepted co-owner campsites as read-only while flagging any ineligible
+     * stored IDs without leaking unauthorized foreign details, and evaluates read-only state.
      */
     suspend fun fetchLotteryForEdit(
         lotteryId: String,
@@ -283,20 +309,32 @@ class LotteryController(
         try {
             val stored = lotteryRepository.getLottery(lotteryId)
             if (selectionVersion != version) return
-            if (stored == null || stored.ownerId != ownerId) {
+            if (stored == null || !stored.isCreatedBy(ownerId)) {
                 notAllowed = true
                 error = "Lottery not found or you do not own it."
                 return
             }
 
             val activeOwned = loadActiveOwnedCampsites()
+            val otherActive = loadInvitableCampsites()
             val ownedIds = activeOwned.map { it.id }.toSet()
             val storedIds = stored.campsiteIds.filter { it.isNotBlank() }.distinct()
             val eligibleStoredIds = storedIds.filter { it in ownedIds }
-            val ineligibleCount = storedIds.count { it !in ownedIds }
+            val coOwnerIds = stored.effectiveOwnerIds.filter { it != stored.ownerId }.toSet()
+            val coOwnerSites = if (coOwnerIds.isEmpty()) {
+                emptyList()
+            } else {
+                storedIds.mapNotNull { cid -> otherActive.firstOrNull { it.id == cid && it.ownerId in coOwnerIds } }
+            }
+            val coOwnerSiteIds = coOwnerSites.map { it.id }.toSet()
+            val ineligibleCount = storedIds.count { it !in ownedIds && it !in coOwnerSiteIds }
+
+            val invitable = otherActive.filter { it.id !in coOwnerSiteIds }
+            val invitableIds = invitable.map { it.id }.toSet()
+            val pendingInvites = stored.pendingCampsiteIds.filter { it in invitableIds }.toSet()
 
             val loadedCalendars = mutableMapOf<String, AvailabilityCalendar>()
-            for (cid in eligibleStoredIds) {
+            for (cid in (eligibleStoredIds + coOwnerSites.map { it.id }).distinct()) {
                 loadedCalendars[cid] = campsiteRepository.getAvailability(cid)
             }
             if (selectionVersion != version) return
@@ -304,7 +342,11 @@ class LotteryController(
             loadedLottery = stored
             mode = FormMode.EDIT
             ownedCampsites = activeOwned
+            acceptedCoOwnerCampsites = coOwnerSites
+            invitableCampsites = invitable
             selectedCampsiteIds = eligibleStoredIds.toSet()
+            pendingInviteCampsiteIds = pendingInvites
+            selectedInviteCampsiteIds = pendingInvites
             calendarsByCampsiteId = loadedCalendars
             ineligibleStoredCampsiteCount = ineligibleCount
             removeIneligibleConfirmed = false
@@ -367,7 +409,7 @@ class LotteryController(
         calendarLoadError = null
         error = null
 
-        val missingIds = orderedSelectedCampsiteIds().filter { it !in calendarsByCampsiteId }
+        val missingIds = orderedValidationCampsiteIds().filter { it !in calendarsByCampsiteId }
         if (missingIds.isEmpty()) {
             loadingCampsiteCalendars = false
             recomputeNightsAndConflicts()
@@ -380,10 +422,27 @@ class LotteryController(
         }
     }
 
+    /**
+     * Toggles [targetCampsiteId] in [selectedInviteCampsiteIds] to invite another owner's campsite
+     * to this lottery (US 02.04.08). Already-pending invites from stored state cannot be toggled off.
+     */
+    fun toggleInviteCampsite(targetCampsiteId: String, checked: Boolean) {
+        if (isReadOnly) return
+        if (invitableCampsites.none { it.id == targetCampsiteId }) return
+        if (!checked && targetCampsiteId in pendingInviteCampsiteIds) return
+
+        selectedInviteCampsiteIds = if (checked) {
+            selectedInviteCampsiteIds + targetCampsiteId
+        } else {
+            selectedInviteCampsiteIds - targetCampsiteId
+        }
+        error = null
+    }
+
     /** Retries loading availability calendars for selected campsites whose calendars are missing. */
     fun retryCampsiteCalendarLoad() {
         if (isReadOnly || loadingCampsiteCalendars) return
-        val missingIds = orderedSelectedCampsiteIds().filter { it !in calendarsByCampsiteId }
+        val missingIds = orderedValidationCampsiteIds().filter { it !in calendarsByCampsiteId }
         if (missingIds.isEmpty()) {
             calendarLoadError = null
             recomputeNightsAndConflicts()
@@ -519,11 +578,27 @@ class LotteryController(
             .filter { it.ownerId == ownerId && !it.removed }
             .distinctBy { it.id }
 
+    private suspend fun loadInvitableCampsites(): List<Campsite> =
+        campsiteRepository.getAllCampsites()
+            .filter { !it.removed && it.ownerId != ownerId && it.id.isNotBlank() }
+            .distinctBy { it.id }
+
     private fun orderedSelectedCampsiteIds(): List<String> {
         val orderedOwned = ownedCampsites.map { it.id }.filter { it in selectedCampsiteIds }
         val extra = selectedCampsiteIds.filter { it !in orderedOwned.toSet() }
         return (orderedOwned + extra).filter { it.isNotBlank() }.distinct()
     }
+
+    private fun orderedSelectedInviteIds(): List<String> =
+        invitableCampsites.map { it.id }.filter { it in selectedInviteCampsiteIds }.distinct()
+
+    private fun orderedAcceptedCampsiteIds(): List<String> =
+        (orderedSelectedCampsiteIds() + acceptedCoOwnerCampsites.map { it.id })
+            .filter { it.isNotBlank() }
+            .distinct()
+
+    private fun orderedValidationCampsiteIds(): List<String> =
+        orderedAcceptedCampsiteIds()
 
     private fun updateConflictState(conflicts: Collection<String>) {
         val sorted = conflicts.distinct().sorted()
@@ -543,14 +618,14 @@ class LotteryController(
     }
 
     private fun recomputeNightsAndConflicts() {
-        val activeIds = orderedSelectedCampsiteIds()
+        val activeIds = orderedValidationCampsiteIds()
         val eligible = eligibleLoadedNights(activeIds)
         availableNights = (eligible + selectedNights).distinct().sorted()
         recomputeConflicts()
     }
 
     private fun recomputeConflicts() {
-        val activeIds = orderedSelectedCampsiteIds()
+        val activeIds = orderedValidationCampsiteIds()
         if (activeIds.isEmpty() || selectedNights.isEmpty()) {
             updateConflictState(emptyList())
             return
@@ -582,7 +657,17 @@ class LotteryController(
         return null
     }
 
-    /** Loads and accumulates shared open, unheld nights across all selected campsites. */
+    private suspend fun verifyInvitableActive(inviteIds: List<String>): String? {
+        for (cid in inviteIds) {
+            val current = campsiteRepository.getCampsite(cid)
+            if (current == null || current.removed || current.ownerId == ownerId) {
+                return "One or more invited campsites are no longer available."
+            }
+        }
+        return null
+    }
+
+    /** Loads and accumulates shared open, unheld nights across all selected and invited campsites. */
     fun loadSelectedRange() {
         try {
             val start = parseStrictDate(rangeStart)
@@ -595,7 +680,7 @@ class LotteryController(
                 return
             }
 
-            val activeIds = orderedSelectedCampsiteIds()
+            val activeIds = orderedValidationCampsiteIds()
             if (activeIds.isEmpty()) {
                 error = "Select a campsite"
                 return
@@ -633,7 +718,7 @@ class LotteryController(
     fun toggleNight(night: String, checked: Boolean) {
         if (isReadOnly) return
         if (checked) {
-            val activeIds = orderedSelectedCampsiteIds()
+            val activeIds = orderedValidationCampsiteIds()
             if (activeIds.isNotEmpty()) {
                 if (loadingCampsiteCalendars || hasMissingSelectedCalendars) return
                 if (!activeIds.all { id -> calendarsByCampsiteId[id]?.isFree(night) == true }) return
@@ -650,7 +735,7 @@ class LotteryController(
     fun toggleSelectAll() {
         if (isReadOnly) return
         if (loadingCampsiteCalendars || hasMissingSelectedCalendars) return
-        val activeIds = orderedSelectedCampsiteIds()
+        val activeIds = orderedValidationCampsiteIds()
         val eligible = eligibleLoadedNights(activeIds).toSet()
         val allSelected = availableNights.isNotEmpty() && selectedNights.size == availableNights.size
         selectedNights = if (allSelected) emptySet() else selectedNights + eligible
@@ -684,7 +769,14 @@ class LotteryController(
             return
         }
 
-        val proposedCampsiteIds = orderedSelectedCampsiteIds()
+        if (orderedSelectedCampsiteIds().isEmpty()) {
+            error = "Select a campsite"
+            saving = false
+            return
+        }
+
+        val proposedCampsiteIds = orderedAcceptedCampsiteIds()
+        val proposedPendingIds = orderedSelectedInviteIds()
         val nightsList = selectedNights.sorted()
         val nightsDesc = nightsOfferedText.takeIf { it.isNotBlank() }
 
@@ -704,6 +796,7 @@ class LotteryController(
         if (mode == FormMode.EDIT && stored != null) {
             proposedLottery = stored.copy(
                 campsiteIds = proposedCampsiteIds,
+                pendingCampsiteIds = proposedPendingIds,
                 nightsOffered = nightsList,
                 nightsDescription = nightsDesc,
                 registrationStart = registrationStartMillis ?: 0L,
@@ -716,7 +809,9 @@ class LotteryController(
         } else {
             proposedLottery = Lottery(
                 ownerId = ownerId,
+                ownerIds = listOf(ownerId),
                 campsiteIds = proposedCampsiteIds,
+                pendingCampsiteIds = proposedPendingIds,
                 nightsOffered = nightsList,
                 nightsDescription = nightsDesc,
                 registrationStart = registrationStartMillis ?: 0L,
@@ -765,9 +860,10 @@ class LotteryController(
         }
     }
 
-    /** Saves a new lottery after rechecking ownership, active status, and all campsite/night pairs. */
+    /** Saves a new lottery after rechecking ownership, invited sites, active status, and calendars. */
     suspend fun saveNew(lottery: Lottery) {
         val submittedIds = lottery.campsiteIds.filter { it.isNotBlank() }.distinct()
+        val invitedIds = lottery.pendingCampsiteIds.filter { it.isNotBlank() && it !in submittedIds }.distinct()
         if (submittedIds.isEmpty()) {
             error = "Select a campsite"
             return
@@ -777,27 +873,37 @@ class LotteryController(
             error = ownershipError
             return
         }
+        val inviteError = verifyInvitableActive(invitedIds)
+        if (inviteError != null) {
+            error = inviteError
+            return
+        }
 
         val freshCalendars = submittedIds.associateWith { campsiteRepository.getAvailability(it) }
         calendarsByCampsiteId = calendarsByCampsiteId + freshCalendars
-        val normalized = lottery.copy(campsiteIds = submittedIds)
-        val conflicts = conflictingOfferedNights(normalized, freshCalendars, storedLottery = null)
+        val validationDraft = lottery.copy(campsiteIds = submittedIds)
+        val conflicts = conflictingOfferedNights(validationDraft, freshCalendars, storedLottery = null)
         if (conflicts.isNotEmpty()) {
             updateConflictState(conflicts)
             error = "One or more selected nights are no longer available. Please reload the nights."
             return
         }
 
+        val normalized = lottery.copy(
+            ownerIds = listOf(lottery.ownerId).filter { it.isNotBlank() },
+            campsiteIds = submittedIds,
+            pendingCampsiteIds = invitedIds,
+        )
         lotteryRepository.addLottery(normalized)
         saved = true
     }
 
     /**
-     * Saves edits to an existing lottery via repository transaction (US 02.04.02, 02.04.06).
+     * Saves edits to an existing lottery via repository transaction (US 02.04.02, 02.04.06, 02.04.08).
      *
-     * Rechecks ownership and active status of all submitted campsites, validates newly introduced
-     * `(campsiteId, night)` pairs against fresh calendars while preserving existing pairs during
-     * unrelated edits, and evaluates edit eligibility against [now].
+     * Rechecks creator ownership of submitted creator campsites while preserving accepted co-owner
+     * campsites, verifies newly invited campsites, validates newly introduced `(campsiteId, night)`
+     * pairs against fresh calendars, and commits updates + invites atomically in [updateLottery].
      */
     suspend fun saveEdits(
         lottery: Lottery,
@@ -810,18 +916,29 @@ class LotteryController(
         }
 
         val submittedIds = lottery.campsiteIds.filter { it.isNotBlank() }.distinct()
-        if (submittedIds.isEmpty()) {
+        val coOwnerIds = acceptedCoOwnerCampsites.map { it.id }.toSet()
+        val creatorSubmittedIds = submittedIds.filter { it !in coOwnerIds }
+        if (submittedIds.isEmpty() || (acceptedCoOwnerCampsites.isNotEmpty() && creatorSubmittedIds.isEmpty())) {
             error = "Select a campsite"
             return
         }
-        val ownershipError = verifyOwnershipAndActive(submittedIds)
+        val ownershipError = verifyOwnershipAndActive(creatorSubmittedIds)
         if (ownershipError != null) {
             error = ownershipError
             return
         }
 
-        val normalized = lottery.copy(campsiteIds = submittedIds)
-        val baseline = loadedLottery ?: lotteryRepository.getLottery(normalized.id)
+        val baseline = loadedLottery ?: lotteryRepository.getLottery(lottery.id)
+        val baselinePending = baseline?.pendingCampsiteIds?.toSet().orEmpty()
+        val invitedIds = lottery.pendingCampsiteIds.filter { it.isNotBlank() && it !in submittedIds }.distinct()
+        val addedPendingIds = invitedIds.filter { it !in baselinePending }
+        val inviteError = verifyInvitableActive(addedPendingIds)
+        if (inviteError != null) {
+            error = inviteError
+            return
+        }
+
+        val normalized = lottery.copy(campsiteIds = submittedIds, pendingCampsiteIds = invitedIds)
         if (baseline != null) {
             val storedIds = baseline.campsiteIds.filter { it.isNotBlank() }.toSet()
             val storedNights = baseline.nightsOffered.toSet()
@@ -830,7 +947,8 @@ class LotteryController(
             if (idsToCheck.isNotEmpty()) {
                 val freshCalendars = idsToCheck.associateWith { campsiteRepository.getAvailability(it) }
                 calendarsByCampsiteId = calendarsByCampsiteId + freshCalendars
-                val conflicts = conflictingOfferedNights(normalized, freshCalendars, storedLottery = baseline)
+                val validationDraft = normalized.copy(campsiteIds = submittedIds)
+                val conflicts = conflictingOfferedNights(validationDraft, freshCalendars, storedLottery = baseline)
                 if (conflicts.isNotEmpty()) {
                     updateConflictState(conflicts)
                     error = "One or more selected nights are no longer available. Please reload the nights."

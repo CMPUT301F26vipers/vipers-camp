@@ -220,7 +220,7 @@ class DrawNowTest {
     fun performDrawNow_whenCancelled_rethrowsWithoutAMessage() {
         val fake = FakeLotteryRepository(listOf(may), entries)
         val leaving = object : LotteryRepository by fake {
-            override suspend fun closeRegistration(lotteryId: String, now: Long): Boolean =
+            override suspend fun closeRegistration(lotteryId: String, now: Long, callerId: String?): Boolean =
                 throw CancellationException("left the screen")
         }
         val controller = controllerFor(leaving)

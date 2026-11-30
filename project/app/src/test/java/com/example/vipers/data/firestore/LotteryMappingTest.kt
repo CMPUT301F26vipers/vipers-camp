@@ -84,4 +84,19 @@ class LotteryMappingTest {
         )
         assertEquals(listOf("camp-1", "camp-2"), fields["campsiteIds"])
     }
+
+    @Test
+    fun toMap_includesOwnerIdsFallbackAndPendingCampsiteIds() {
+        val map = lottery.toMap()
+        assertEquals(listOf("owner-100"), map["ownerIds"])
+        assertEquals(emptyList<String>(), map["pendingCampsiteIds"])
+
+        val multiOwner = lottery.copy(
+            ownerIds = listOf("owner-100", "owner-200"),
+            pendingCampsiteIds = listOf("camp-3"),
+        )
+        val multiMap = multiOwner.toMap()
+        assertEquals(listOf("owner-100", "owner-200"), multiMap["ownerIds"])
+        assertEquals(listOf("camp-3"), multiMap["pendingCampsiteIds"])
+    }
 }

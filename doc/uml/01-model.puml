@@ -76,7 +76,9 @@ package "domain.model" {
   class Lottery {
     id: String
     ownerId: String
+    ownerIds: List<String>
     campsiteIds: List<String>
+    pendingCampsiteIds: List<String>
     nightsOffered: List<String>
     registrationStart: Long
     registrationEnd: Long
@@ -90,6 +92,9 @@ package "domain.model" {
     entriesVersion: Long
     committedDrawId: String?
     --
+    effectiveOwnerIds: List<String>
+    isOwnedBy(userId: String): Boolean
+    isCreatedBy(userId: String): Boolean
     status(now: Long): LotteryStatus
     canEntrantJoin(now: Long): Boolean
     canOwnerDraw(now: Long): Boolean
@@ -194,6 +199,9 @@ package "domain.model" {
   class OpenCampsite {
     campsiteId: String
   }
+  class OpenLottery {
+    lotteryId: String
+  }
 
   class DrawManifestChunk {
     drawId: String
@@ -249,6 +257,7 @@ package "domain.model" {
     OWNER_BROADCAST
     NEW_MESSAGE
     CAMPSITE_REMOVED
+    LOTTERY_INVITE
   }
 }
 

@@ -53,6 +53,7 @@ data class NotificationLogEntry(
             NotificationType.OWNER_BROADCAST -> "Owner message"
             NotificationType.NEW_MESSAGE -> "Message"
             NotificationType.CAMPSITE_REMOVED -> "Campsite removed"
+            NotificationType.LOTTERY_INVITE -> "Lottery invite"
         }
 
         /**

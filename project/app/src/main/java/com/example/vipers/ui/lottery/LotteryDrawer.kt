@@ -76,11 +76,16 @@ class LotteryDrawer(
 ) {
 
     /**
-     * Runs the draw for [lotteryId] when the owner taps Draw now (US 02.05.01b). If registration
+     * Runs the draw for [lotteryId] when the creator taps Draw now (US 02.05.01b). If registration
      * is still open it's closed at [now] first, so nobody can join once the winners are picked.
+     * When [callerId] is provided, only the lottery's creator may trigger registration closure.
      */
-    suspend fun drawNow(lotteryId: String, now: Long = System.currentTimeMillis()): LotteryDrawResult {
-        if (!lotteryRepository.closeRegistration(lotteryId, now)) {
+    suspend fun drawNow(
+        lotteryId: String,
+        now: Long = System.currentTimeMillis(),
+        callerId: String? = null,
+    ): LotteryDrawResult {
+        if (!lotteryRepository.closeRegistration(lotteryId, now, callerId)) {
             return LotteryDrawResult.Error("This lottery can't be drawn now")
         }
         // the draw has to run after registration ends, so it runs 1 ms after the new end time

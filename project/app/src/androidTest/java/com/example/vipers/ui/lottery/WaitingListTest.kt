@@ -17,13 +17,32 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.example.vipers.AppContainer
+import com.example.vipers.CampApp
+import com.example.vipers.data.fake.FakeCampsiteRepository
+import com.example.vipers.data.fake.FakeImageRepository
 import com.example.vipers.data.fake.FakeLotteryRepository
+import com.example.vipers.data.fake.FakeMessageRepository
+import com.example.vipers.data.fake.FakeNotificationRepository
 import com.example.vipers.data.fake.FakeProfileRepository
+import com.example.vipers.data.fake.FakeReservationRepository
+import com.example.vipers.domain.model.AvailabilityCalendar
+import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.domain.model.UserProfile
+import com.example.vipers.domain.repository.AcceptInviteResult
+import com.example.vipers.domain.repository.RemoveCampsiteFromLotteryResult
+import com.example.vipers.ui.navigation.Routes
 import com.example.vipers.ui.theme.VipersTheme
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import androidx.test.platform.app.InstrumentationRegistry
+import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -74,8 +93,8 @@ class WaitingListTest {
         )
 
     /** Shows the Waiting List screen for the Hinton lottery, backed by [repo]. */
-    private fun openWaitingList(repo: FakeLotteryRepository) {
-        val controller = WaitingListController(repo, profiles, "hinton-may")
+    private fun openWaitingList(repo: FakeLotteryRepository, currentUserId: String = "owner-priya") {
+        val controller = WaitingListController(repo, profiles, "hinton-may", currentUserId)
         composeRule.setContent {
             VipersTheme { WaitingListScreen("hinton-may", onBack = {}, onSendNotification = {}, controller = controller) }
         }
@@ -221,5 +240,100 @@ class WaitingListTest {
 
         assertShown("Lottery not found.")
         composeRule.onAllNodesWithText("Join Waiting List").assertCountEquals(0)
+    }
+
+    @Test
+    fun waitingListDestination_acceptedCoOwnerSeesListAndSend_formerCoOwnerLosesAccessAndHidesSend() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as CampApp
+        val futureNight = LocalDate.now().plusDays(10).toString()
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "hinton", ownerId = "owner-priya", name = "Hinton"),
+                Campsite(id = "dans-site", ownerId = "co-owner-dan", name = "Dan's Site"),
+            ),
+        ).also {
+            runBlocking {
+                it.saveAvailability(AvailabilityCalendar("hinton", openNights = listOf(futureNight)))
+                it.saveAvailability(AvailabilityCalendar("dans-site", openNights = listOf(futureNight)))
+            }
+        }
+        val notifs = FakeNotificationRepository()
+        val repo = FakeLotteryRepository(
+            notificationRepository = notifs,
+            campsiteRepository = campsites,
+        )
+        val lotId = runBlocking {
+            val id = repo.addLottery(
+                openLottery.copy(
+                    campsiteIds = listOf("hinton"),
+                    pendingCampsiteIds = listOf("dans-site"),
+                    nightsOffered = listOf(futureNight),
+                ),
+            )
+            assertTrue(repo.acceptInvite(id, "dans-site", "co-owner-dan", now) is AcceptInviteResult.Accepted)
+            repo.seedEntry(sam.copy(id = LotteryEntry.idFor(id, "sam"), lotteryId = id))
+            id
+        }
+        app.container = AppContainer(
+            deviceId = "co-owner-dan",
+            profileRepository = profiles,
+            campsiteRepository = campsites,
+            lotteryRepository = repo,
+            reservationRepository = FakeReservationRepository(campsites, repo, notifs),
+            messageRepository = FakeMessageRepository(),
+            notificationRepository = notifs,
+            imageRepository = FakeImageRepository(),
+        )
+
+        lateinit var openDestination: () -> Unit
+        lateinit var backOut: () -> Unit
+        composeRule.setContent {
+            val navController = rememberNavController()
+            openDestination = { navController.navigate(Routes.WAITING_LIST.replace("{lotteryId}", lotId)) }
+            backOut = { navController.popBackStack() }
+            VipersTheme {
+                NavHost(navController = navController, startDestination = "hub") {
+                    composable("hub") {
+                        androidx.compose.material3.Text("Hub")
+                    }
+                    composable(
+                        route = Routes.WAITING_LIST,
+                        arguments = listOf(navArgument("lotteryId") { type = NavType.StringType }),
+                    ) { backStackEntry ->
+                        val id = backStackEntry.arguments?.getString("lotteryId") ?: ""
+                        WaitingListScreen(
+                            lotteryId = id,
+                            onBack = { navController.popBackStack() },
+                            onSendNotification = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        // Accepted co-owner enters the WAITING_LIST destination -> sees entrants and Send Notification
+        composeRule.runOnUiThread { openDestination() }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Sam Patel").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertShown("Sam Patel")
+        composeRule.onNodeWithTag("button_send_notification").assertIsDisplayed()
+
+        // Co-owner removes their last campsite and re-enters the same WAITING_LIST destination -> denied
+        composeRule.runOnUiThread { backOut() }
+        runBlocking {
+            assertTrue(
+                repo.removeCampsiteFromLottery(lotId, "dans-site", "co-owner-dan", now)
+                    is RemoveCampsiteFromLotteryResult.Removed,
+            )
+        }
+        composeRule.runOnUiThread { openDestination() }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("You do not have permission to view this waiting list.")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        assertShown("You do not have permission to view this waiting list.")
+        composeRule.onAllNodesWithText("Sam Patel").assertCountEquals(0)
+        composeRule.onNodeWithTag("button_send_notification").assertDoesNotExist()
     }
 }

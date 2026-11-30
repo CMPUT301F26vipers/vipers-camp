@@ -54,6 +54,7 @@ data class Notification(
             NotificationType.OWNER_BROADCAST,
             NotificationType.CAMPSITE_REMOVED,
             NotificationType.NOT_SELECTED -> campsiteId?.let { NotificationTarget.OpenCampsite(it) }
+            NotificationType.LOTTERY_INVITE -> lotteryId?.let { NotificationTarget.OpenLottery(it) }
         }
 
     /**
@@ -70,6 +71,7 @@ data class Notification(
             NotificationType.OWNER_BROADCAST -> "Owner message"
             NotificationType.NEW_MESSAGE -> "Message"
             NotificationType.CAMPSITE_REMOVED -> "Campsite removed"
+            NotificationType.LOTTERY_INVITE -> "Lottery invite"
         }
 
     companion object {

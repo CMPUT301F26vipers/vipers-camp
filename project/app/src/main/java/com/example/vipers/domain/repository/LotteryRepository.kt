@@ -21,6 +21,19 @@ sealed interface UpdateLotteryResult {
     data class Error(val message: String) : UpdateLotteryResult
 }
 
+/** Result of an atomic cross-owner lottery invite acceptance (US 02.04.08). */
+sealed interface AcceptInviteResult {
+    data object Accepted : AcceptInviteResult
+    data object AlreadyAccepted : AcceptInviteResult
+    data class Error(val message: String) : AcceptInviteResult
+}
+
+/** Result of removing an owner's own campsite from a lottery (US 02.04.08). */
+sealed interface RemoveCampsiteFromLotteryResult {
+    data object Removed : RemoveCampsiteFromLotteryResult
+    data class Error(val message: String) : RemoveCampsiteFromLotteryResult
+}
+
 /** Result of an atomic waiting list join operation. */
 sealed interface JoinWaitingListResult {
     data object Success : JoinWaitingListResult
@@ -78,12 +91,47 @@ interface LotteryRepository {
     suspend fun getLotteriesToDraw(now: Long = System.currentTimeMillis()): List<Lottery>
 
     /**
-     * Closes registration for [lotteryId] at [now] so the owner can draw early (US 02.05.01b). In
-     * one transaction, moves registrationEnd to [now] if registration is still open, so nobody can
-     * join after this. Returns true if registration is closed afterwards, or false if the lottery
-     * is missing or can't be drawn now (see [Lottery.canOwnerDraw]).
+     * Closes registration for [lotteryId] at [now] so the creator can draw early (US 02.05.01b).
+     * In one transaction, moves registrationEnd to [now] if registration is still open, so nobody
+     * can join after this. When [callerId] is non-null, requires [callerId] to be the lottery's
+     * creator ([Lottery.isCreatedBy]). Returns true if registration is closed afterwards, or false
+     * if the lottery is missing, unauthorized, or can't be drawn now (see [Lottery.canOwnerDraw]).
      */
-    suspend fun closeRegistration(lotteryId: String, now: Long = System.currentTimeMillis()): Boolean
+    suspend fun closeRegistration(
+        lotteryId: String,
+        now: Long = System.currentTimeMillis(),
+        callerId: String? = null,
+    ): Boolean
+
+    /**
+     * Atomically accepts a cross-owner campsite invitation for [campsiteId] in [lotteryId] on
+     * behalf of [callerId] at time [now] (US 02.04.08).
+     *
+     * Verifies the pending invite, the persisted invite notice & original recipient, current
+     * campsite ownership and active status, lottery edit eligibility, that [callerId] is not
+     * currently WAITING as an entrant on the lottery, and that all offered nights are open and
+     * unheld at [campsiteId].
+     */
+    suspend fun acceptInvite(
+        lotteryId: String,
+        campsiteId: String,
+        callerId: String,
+        now: Long = System.currentTimeMillis(),
+    ): AcceptInviteResult
+
+    /**
+     * Atomically removes [campsiteId] from [lotteryId]'s accepted campsites when owned by
+     * [callerId] (US 02.04.08). Updates [Lottery.campsiteIds] and [Lottery.ownerIds] while
+     * preserving waiting-list entries and draw metadata. When [enforceEditable] is true, requires
+     * editable lottery state and prevents the creator from removing their own last campsite.
+     */
+    suspend fun removeCampsiteFromLottery(
+        lotteryId: String,
+        campsiteId: String,
+        callerId: String,
+        now: Long = System.currentTimeMillis(),
+        enforceEditable: Boolean = true,
+    ): RemoveCampsiteFromLotteryResult
 
     /**
      * Atomically updates editable fields of an existing [lottery] in a transaction (US 02.04.02, 02.04.06).

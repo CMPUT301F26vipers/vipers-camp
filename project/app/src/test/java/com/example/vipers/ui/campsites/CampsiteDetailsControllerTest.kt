@@ -390,4 +390,20 @@ class CampsiteDetailsControllerTest {
         assertNull(controller.userEntry)
         assertTrue(controller.canJoin)
     }
+
+    @Test
+    fun fetchData_whenUserIsAcceptedCoOwnerOnActiveLottery_treatsUserAsOwnerAndBlocksJoin() {
+        val shared = lottery("shared", "2027-04-20T09:00", "2027-05-01T15:00").copy(
+            ownerId = "owner-priya",
+            ownerIds = listOf("owner-priya", "co-owner-dan"),
+            campsiteIds = listOf("hinton", "dans-site"),
+        )
+        val controller = loadedController(
+            campsiteId = "hinton",
+            lotteries = listOf(shared),
+            currentUserId = "co-owner-dan",
+        )
+        assertTrue(controller.isOwner)
+        assertFalse(controller.canJoin)
+    }
 }

@@ -645,7 +645,7 @@ class LotteryControllerTest {
         controller.fetchLotteryForEdit(id, now = now)
 
         assertEquals(FormMode.EDIT, controller.mode)
-        assertEquals(original.copy(id = id), controller.loadedLottery)
+        assertEquals(original.copy(id = id, ownerIds = listOf(ownerId)), controller.loadedLottery)
         assertFalse(controller.isReadOnly)
         assertNull(controller.readOnlyReason)
         assertFalse(controller.notAllowed)
@@ -1763,5 +1763,96 @@ class LotteryControllerTest {
         uncheckController.toggleSelectAll() // Select all again
         assertEquals(setOf(n0, n2), uncheckController.selectedNights)
         assertFalse(n1 in uncheckController.selectedNights)
+    }
+
+    // --- US 02.04.08 Cross-Owner Invites & Co-owner Preservation Tests ---
+
+    @Test
+    fun createMode_listsOtherOwnersActiveCampsitesAsInvitable_andPersistsPendingInvitesAndNotices() = runTest {
+        val now = System.currentTimeMillis()
+        val bookingStart = now + 200_000
+        val nights = datesStartingAt(bookingStart, count = 2)
+        val notifs = com.example.vipers.data.fake.FakeNotificationRepository()
+        lotteryRepository.notificationRepository = notifs
+
+        campsiteRepository.addCampsite(Campsite(id = "camp-other-1", ownerId = "owner-2", name = "Other Active"))
+        campsiteRepository.addCampsite(Campsite(id = "camp-other-removed", ownerId = "owner-2", name = "Removed", removed = true))
+        setupCampsiteAndController(openNights = nights)
+
+        assertEquals(listOf("camp-other-1"), controller.invitableCampsites.map { it.id })
+
+        controller.toggleInviteCampsite("camp-other-1", true)
+        assertEquals(setOf("camp-other-1"), controller.selectedInviteCampsiteIds)
+
+        controller.onRangeStartChange(nights[0])
+        controller.onRangeEndChange(nights[1])
+        controller.loadSelectedRange()
+        controller.toggleNight(nights[0], true)
+        controller.setRegistrationStart(now + 100_000)
+        controller.setRegistrationEnd(now + 200_000)
+        controller.setBookingStart(bookingStart)
+        controller.setBookingEnd(now + 300_000)
+        controller.saveLottery(now = now)
+
+        assertTrue(controller.saved)
+        val created = lotteryRepository.getLotteriesForCampsite(campsiteId).single()
+        assertEquals(listOf(campsiteId), created.campsiteIds)
+        assertEquals(listOf("camp-other-1"), created.pendingCampsiteIds)
+        assertEquals(listOf(ownerId), created.ownerIds)
+        assertEquals(1, notifs.getNotificationsFor("owner-2").size)
+    }
+
+    @Test
+    fun editMode_preservesAcceptedCoOwnerCampsitesReadOnly_validatesAddedNights_andBlocksCoOwnerEdit() = runTest {
+        val now = 1_000L
+        val n0 = "2027-06-01"
+        val n1 = "2027-06-02"
+        campsiteRepository.addCampsite(Campsite(id = campsiteId, ownerId = ownerId, name = "Creator Site"))
+        campsiteRepository.addCampsite(Campsite(id = "camp-co", ownerId = "co-owner", name = "Co-Owner Site"))
+        campsiteRepository.saveAvailability(AvailabilityCalendar(campsiteId, openNights = listOf(n0, n1)))
+        campsiteRepository.saveAvailability(AvailabilityCalendar("camp-co", openNights = listOf(n0))) // missing n1
+        lotteryRepository.notificationRepository = com.example.vipers.data.fake.FakeNotificationRepository()
+
+        val lotteryId = lotteryRepository.addLottery(
+            Lottery(
+                ownerId = ownerId,
+                campsiteIds = listOf(campsiteId),
+                pendingCampsiteIds = listOf("camp-co"),
+                nightsOffered = listOf(n0),
+                registrationStart = 2_000L,
+                registrationEnd = 3_000L,
+                bookingStart = 4_000L,
+                bookingEnd = 5_000L,
+                winnersCount = 1,
+            ),
+        )
+        assertEquals(
+            com.example.vipers.domain.repository.AcceptInviteResult.Accepted,
+            lotteryRepository.acceptInvite(lotteryId, "camp-co", "co-owner", now),
+        )
+
+        // Co-owner cannot open Edit mode
+        val coOwnerEdit = LotteryController(campsiteRepository, lotteryRepository, "co-owner", "")
+        coOwnerEdit.fetchLotteryForEdit(lotteryId, now = now)
+        assertTrue(coOwnerEdit.notAllowed)
+
+        // Creator sees accepted co-owner campsite read-only, preserves it on save, and cannot add night unavailable at co-owner site
+        val creatorEdit = LotteryController(campsiteRepository, lotteryRepository, ownerId, "")
+        creatorEdit.fetchLotteryForEdit(lotteryId, now = now)
+        assertFalse(creatorEdit.notAllowed)
+        assertEquals(listOf("camp-co"), creatorEdit.acceptedCoOwnerCampsites.map { it.id })
+        assertFalse(creatorEdit.requiresIneligibleRemovalConfirmation)
+
+        creatorEdit.onRangeStartChange(n0)
+        creatorEdit.onRangeEndChange(n1)
+        creatorEdit.loadSelectedRange()
+        assertEquals(listOf(n0), creatorEdit.availableNights) // n1 is unavailable at camp-co
+
+        creatorEdit.onWinnersCountChange("2")
+        creatorEdit.saveLottery(now = now)
+        assertTrue(creatorEdit.saved)
+        val saved = lotteryRepository.getLottery(lotteryId)!!
+        assertEquals(listOf(campsiteId, "camp-co"), saved.campsiteIds)
+        assertEquals(listOf(ownerId, "co-owner"), saved.ownerIds)
     }
 }

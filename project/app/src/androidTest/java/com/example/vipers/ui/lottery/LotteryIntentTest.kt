@@ -1083,7 +1083,8 @@ class LotteryIntentTest {
         composeRule.onNodeWithTag("campsite_checkbox_c-123").assertIsOn()
         composeRule.onNodeWithTag("campsite_checkbox_c-2").performScrollTo().assertIsOff()
         composeRule.onAllNodesWithText("Closed Spot").assertCountEquals(0)
-        composeRule.onAllNodesWithText("Foreign Spot").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("campsite_checkbox_c-foreign").assertCountEquals(0)
+        composeRule.onNodeWithTag("invite_campsite_checkbox_c-foreign").performScrollTo().assertIsOff()
 
         composeRule.onNodeWithTag("campsite_checkbox_c-2").performScrollTo().performClick()
         composeRule.waitUntil(5_000) {
@@ -1163,7 +1164,9 @@ class LotteryIntentTest {
         }
         composeRule.onNodeWithTag("ineligible_campsites_banner").assertIsDisplayed()
         composeRule.onAllNodesWithText("Removed Spot").assertCountEquals(0)
-        composeRule.onAllNodesWithText("Hidden Foreign Spot").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("campsite_checkbox_c-foreign").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("co_owner_campsite_c-foreign").assertCountEquals(0)
+        composeRule.onNodeWithTag("invite_campsite_checkbox_c-foreign").performScrollTo().assertIsOff()
         composeRule.onNodeWithTag("campsite_checkbox_c-123").performScrollTo().assertIsOn()
         composeRule.onNodeWithTag("campsite_checkbox_c-2").performScrollTo().assertIsOff()
 

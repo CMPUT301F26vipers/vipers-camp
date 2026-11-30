@@ -1054,4 +1054,47 @@ class NotificationServiceTest {
             runBlocking { sentService(repo = offline).sentNotifications("owner-priya") }
         }
     }
+
+    @Test
+    fun sendOwnerBroadcast_acceptedCoOwner_succeedsAndNonOwnerStillBlocked() = runBlocking {
+        val sharedLottery = ownersLottery.copy(
+            ownerIds = listOf("owner-priya", "co-owner-dan"),
+            campsiteIds = listOf("hinton", "banff"),
+        )
+        val svc = broadcastService(entry("sam", 1), lotteries = listOf(sharedLottery))
+
+        assertEquals(OwnerBroadcastResult.NotOwner, svc.sendOwnerBroadcast("stranger", "june", "Hello"))
+        val res = svc.sendOwnerBroadcast("co-owner-dan", "june", "Trail closed.", "b-co", now = 900L)
+        assertEquals(OwnerBroadcastResult.Sent("b-co", 1), res)
+        assertEquals("co-owner-dan", notifications.getNotificationsFor("sam").single().senderId)
+    }
+
+    @Test
+    fun lotteryInviteNotice_hasDeterministicIdAndTarget_andStaysInInboxWhenDeviceNotificationsDisabled() = runBlocking {
+        val shared = ownersLottery.copy(id = "lot-invite", nightsDescription = "July 4 weekend")
+        val rileySite = Campsite(id = "riley-site", ownerId = "riley", name = "Riley Lakefront")
+        val notice = NotificationService.lotteryInviteNotice(shared, rileySite, now = 700L)
+
+        assertEquals("invite_lot-invite_riley-site", notice.id)
+        assertEquals(NotificationType.LOTTERY_INVITE, notice.type)
+        assertEquals(NotificationTarget.OpenLottery("lot-invite"), notice.target)
+        assertEquals("riley", notice.recipientId)
+
+        // Invite persists to inbox even though riley has notificationsEnabled = false
+        notifications.saveNotification(notice)
+        val posted = mutableListOf<Notification>()
+        val notifier = object : DeviceNotifier {
+            override fun canPost(): Boolean = true
+            override fun show(notification: Notification) {
+                posted.add(notification)
+            }
+        }
+
+        val shownCount = service.showNewOnDevice("riley", notifier)
+        assertEquals(0, shownCount)
+        assertTrue(posted.isEmpty())
+        val inboxItem = notifications.getNotificationsFor("riley").single()
+        assertEquals(NotificationType.LOTTERY_INVITE, inboxItem.type)
+        assertTrue(inboxItem.shownOnDevice)
+    }
 }

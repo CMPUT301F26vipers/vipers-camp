@@ -75,9 +75,10 @@ class CampsiteDetailsController(
             return count >= capacity
         }
 
-    /** True if the current user is the owner who created this campsite or active lottery. */
+    /** True if the current user owns this campsite or is a participating owner of its active lottery. */
     val isOwner: Boolean
-        get() = currentUserId.isNotBlank() && (campsite?.ownerId == currentUserId || activeLottery?.ownerId == currentUserId)
+        get() = currentUserId.isNotBlank() &&
+            (campsite?.ownerId == currentUserId || activeLottery?.isOwnedBy(currentUserId) == true)
 
     /** True if the entrant is eligible to join the active lottery. */
     val canJoin: Boolean

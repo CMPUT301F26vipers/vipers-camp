@@ -14,8 +14,10 @@ import java.time.LocalDate
  * Period start and end times are milliseconds since 1970; nights are "yyyy-MM-dd" strings.
  *
  * @property id Firestore document ID.
- * @property ownerId Device ID of the owner who created it.
- * @property campsiteIds The campsites it covers.
+ * @property ownerId Device ID of the owner who created it (immutable).
+ * @property ownerIds Device IDs of participating owners (creator plus owners of accepted campsites).
+ * @property campsiteIds The accepted campsites it covers.
+ * @property pendingCampsiteIds Invited campsite IDs awaiting their owners' acceptance (US 02.04.08).
  * @property nightsOffered The concrete ISO "yyyy-MM-dd" nights winners can reserve.
  * @property nightsDescription Optional human-readable description (e.g. "May 2027 weekends").
  * @property registrationStart When entrants can start joining.
@@ -36,7 +38,9 @@ import java.time.LocalDate
 data class Lottery(
     val id: String = "",
     val ownerId: String = "",
+    val ownerIds: List<String> = emptyList(),
     val campsiteIds: List<String> = emptyList(),
+    val pendingCampsiteIds: List<String> = emptyList(),
     val nightsOffered: List<String> = emptyList(),
     val nightsDescription: String? = null,
     val registrationStart: Long = 0,
@@ -54,6 +58,21 @@ data class Lottery(
     val participantCount: Int = 0,
     val winnerCount: Int = 0,
 ) {
+
+    /**
+     * Participating owner IDs for this lottery (US 02.04.08): always includes [ownerId] (falling
+     * back to it for legacy records that predate [ownerIds]) plus distinct non-blank IDs in [ownerIds].
+     */
+    val effectiveOwnerIds: List<String>
+        get() = (listOf(ownerId) + ownerIds).filter { it.isNotBlank() }.distinct()
+
+    /** True if [userId] is a participating owner (creator or owner of an accepted campsite). */
+    fun isOwnedBy(userId: String): Boolean =
+        userId.isNotBlank() && (ownerId == userId || userId in ownerIds)
+
+    /** True if [userId] is the immutable creator of this lottery. */
+    fun isCreatedBy(userId: String): Boolean =
+        userId.isNotBlank() && ownerId == userId
 
     /**
      * The lottery's stage at time [now] (milliseconds since 1970), worked out from its

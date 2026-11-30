@@ -21,6 +21,7 @@ import com.example.vipers.domain.repository.CampsiteRepository
 import com.example.vipers.domain.repository.ImageRepository
 import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.ProfileRepository
+import com.example.vipers.domain.repository.RemoveCampsiteFromLotteryResult
 import com.example.vipers.domain.repository.ReservationRepository
 import java.time.LocalDate
 
@@ -98,8 +99,19 @@ class DeletionService(
         }
 
         for (lottery in lotteryRepository.getLotteriesForCampsite(campsite.id)) {
-            if (lottery.ownerId == campsite.ownerId && hasNoOtherCampsite(lottery, campsite.id)) {
+            if (hasNoOtherCampsite(lottery, campsite.id)) {
                 removeLottery(lottery)
+            } else if (lottery.ownerId != campsite.ownerId) {
+                val cleanup = lotteryRepository.removeCampsiteFromLottery(
+                    lotteryId = lottery.id,
+                    campsiteId = campsite.id,
+                    callerId = campsite.ownerId,
+                    now = now,
+                    enforceEditable = false,
+                )
+                if (cleanup is RemoveCampsiteFromLotteryResult.Error) {
+                    throw IllegalStateException("Unable to remove campsite from shared lottery.")
+                }
             }
         }
         campsite.imageId?.let { imageRepository.deleteImage(it) }

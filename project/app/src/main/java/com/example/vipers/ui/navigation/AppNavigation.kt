@@ -332,6 +332,9 @@ fun AppNavigation(
                     onOpenThread = { reservationId ->
                         navController.openNotificationTarget(NotificationTarget.OpenThread(reservationId))
                     },
+                    onOpenLottery = { lotteryId ->
+                        navController.openNotificationTarget(NotificationTarget.OpenLottery(lotteryId))
+                    },
                 )
             }
             composable(Routes.PROFILE) {
@@ -489,6 +492,9 @@ fun NavHostController.openNotificationTarget(target: NotificationTarget) {
         // the reservation's conversation (US 02.12.01)
         is NotificationTarget.OpenThread ->
             Routes.MESSAGES.replace("{reservationId}", target.reservationId)
+        // a lottery invite opens Lottery Details (O09, US 02.04.08)
+        is NotificationTarget.OpenLottery ->
+            Routes.LOTTERY_DETAILS.replace("{lotteryId}", target.lotteryId)
     }
     navigate(route)
 }

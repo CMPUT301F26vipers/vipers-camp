@@ -46,7 +46,10 @@ package "domain.repository" {
     suspend getLottery(id: String): Lottery?
     suspend getLotteriesForCampsite(campsiteId: String): List<Lottery>
     suspend getLotteriesToDraw(now: Long): List<Lottery>
-    suspend closeRegistration(lotteryId: String, now: Long): Boolean
+    suspend closeRegistration(lotteryId: String, now: Long, callerId: String?): Boolean
+    suspend updateLottery(lottery: Lottery, callerId: String, now: Long, zone: ZoneId): UpdateLotteryResult
+    suspend acceptInvite(lotteryId: String, campsiteId: String, callerId: String, now: Long): AcceptInviteResult
+    suspend removeCampsiteFromLottery(lotteryId: String, campsiteId: String, callerId: String, now: Long, enforceEditable: Boolean): RemoveCampsiteFromLotteryResult
     suspend joinWaitingList(entry: LotteryEntry, now: Long): JoinWaitingListResult
     suspend leaveWaitingList(lotteryId: String, userId: String)
     suspend updateEntry(entry: LotteryEntry)
@@ -114,6 +117,17 @@ package "domain.repository" {
     Success
     WaitlistFull
     AlreadyJoined
+    Error(message)
+  }
+
+  abstract class AcceptInviteResult <<sealed>> {
+    Accepted
+    AlreadyAccepted
+    Error(message)
+  }
+
+  abstract class RemoveCampsiteFromLotteryResult <<sealed>> {
+    Removed
     Error(message)
   }
 
@@ -203,6 +217,8 @@ FakeNotificationRepository ..|> NotificationRepository
 FakeRatingRepository ..|> RatingRepository
 
 LotteryRepository ..> JoinWaitingListResult
+LotteryRepository ..> AcceptInviteResult
+LotteryRepository ..> RemoveCampsiteFromLotteryResult
 LotteryRepository ..> DrawTransactionResult
 LotteryRepository ..> DeclineTransactionResult
 ReservationRepository ..> ReserveResult

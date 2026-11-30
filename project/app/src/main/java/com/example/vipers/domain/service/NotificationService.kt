@@ -12,6 +12,7 @@
  */
 package com.example.vipers.domain.service
 
+import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.Message
@@ -149,7 +150,7 @@ class NotificationService(
         val text = Notification.ownerMessageText(message) ?: return OwnerBroadcastResult.EmptyMessage
         val lottery = lotteryRepository.getLottery(lotteryId)
         if (lottery == null || lottery.removed) return OwnerBroadcastResult.LotteryNotFound
-        if (lottery.ownerId != senderId) return OwnerBroadcastResult.NotOwner
+        if (!lottery.isOwnedBy(senderId)) return OwnerBroadcastResult.NotOwner
         val recipientIds = waitingListRecipients(lotteryId).filter { wantsOwnerMessages(it) }
         if (recipientIds.isEmpty()) return OwnerBroadcastResult.NobodyToNotify
         val notices = recipientIds.map { userId ->
@@ -394,6 +395,37 @@ class NotificationService(
         /** Deterministic ID for a replacement win notice, distinct from the original draw notice. */
         fun replacementNoticeId(lotteryId: String, userId: String): String =
             "replacement_${lotteryId}_$userId"
+
+        /** Deterministic ID for a cross-owner campsite invite notice (US 02.04.08). */
+        fun lotteryInviteNoticeId(lotteryId: String, campsiteId: String): String =
+            "invite_${lotteryId}_$campsiteId"
+
+        /**
+         * Builds the deterministic inbox invitation for [campsite]'s owner to include [campsite]
+         * in [lottery] (US 02.04.08). Always saved to the inbox regardless of OS notification opt-out.
+         */
+        fun lotteryInviteNotice(
+            lottery: Lottery,
+            campsite: Campsite,
+            now: Long = System.currentTimeMillis(),
+        ): Notification {
+            val nightsLabel = lottery.nightsDescription?.takeIf { it.isNotBlank() }
+                ?: lottery.nightsOffered.firstOrNull()
+                ?: "upcoming nights"
+            return Notification(
+                id = lotteryInviteNoticeId(lottery.id, campsite.id),
+                recipientId = campsite.ownerId,
+                senderId = lottery.ownerId,
+                campsiteId = campsite.id,
+                lotteryId = lottery.id,
+                type = NotificationType.LOTTERY_INVITE,
+                title = "Lottery invite: ${campsite.name}",
+                message = "You're invited to include ${campsite.name} in a shared lottery ($nightsLabel). Tap to review and accept.",
+                read = false,
+                shownOnDevice = false,
+                createdAt = now,
+            )
+        }
     }
 }
 

@@ -119,8 +119,10 @@ Document ID = **campsite ID**. Read and save with `getAvailability` / `saveAvail
 
 | Field | Type | Notes |
 |---|---|---|
-| ownerId | string | |
-| campsiteIds | string[] | one lottery can cover several campsites |
+| ownerId | string | immutable creator device ID |
+| ownerIds | string[] | creator + owners of accepted campsites (legacy docs without it fall back to `[ownerId]`) |
+| campsiteIds | string[] | accepted campsites covered by this lottery (US 02.04.02, 02.04.08) |
+| pendingCampsiteIds | string[] | campsites with open cross-owner invitations (never included in `campsiteIds` until accepted) |
 | nightsOffered | string[] | dates |
 | nightsDescription | string? | optional description, e.g. "May 2027 weekends" |
 | registrationStart, registrationEnd | number | ms; joining period (date **and** time) |
@@ -136,14 +138,16 @@ Document ID = **campsite ID**. Read and save with `getAvailability` / `saveAvail
 | participantCount | number | total participants in draw |
 | winnerCount | number | total winners in draw |
 
-Owners save changes with `updateLottery(lottery, callerId)` (US 02.04.02, 02.04.06). Using the stored lottery read inside the transaction as its baseline, it verifies ownership (`callerId` matches `stored.ownerId`) and edit eligibility (not drawn, removed, or closed), reads every submitted campsite document to confirm it exists, is active (`removed == false`), and belongs to `stored.ownerId`, and reads the availability calendars needed for any newly introduced `(campsiteId, night)` pairs before writing (reusing `validateLottery` / `conflictingOfferedNights` so unrelated edits preserve already-offered pairs while checking `waitingUserIds` capacity). It writes only `campsiteIds` (deduplicated), `nightsOffered`, `nightsDescription`, `registrationStart`, `registrationEnd`, `bookingStart`, `bookingEnd`, `winnersCount`, and `waitlistCapacity`, never overwriting `ownerId`, `drawnAt`, `removed`, `waitingUserIds`, `entriesVersion`, `committedDrawId`, `manifestChunkCount`, `participantCount`, or `winnerCount`.
+Owners save changes with `updateLottery(lottery, callerId)` (US 02.04.02, 02.04.06, 02.04.08). Using the stored lottery read inside the transaction as its baseline, it verifies creator ownership (`stored.isCreatedBy(callerId)`) and edit eligibility (not drawn, removed, or closed), reads referenced campsites to confirm the creator owns at least one active submitted campsite while preserving already-accepted co-owner campsites (`stored.campsiteIds` whose owners are in `stored.effectiveOwnerIds`) and still-pending invitations without overwriting concurrent acceptances or duplicating invite notices, and reads availability calendars needed for any newly introduced accepted `(campsiteId, night)` pairs before writing (reusing `validateLottery` / `conflictingOfferedNights` so unrelated edits preserve already-offered pairs while checking `waitingUserIds` capacity). It writes only creator-editable fields (`toEditableFields()`) alongside transactionally derived `ownerIds` and `pendingCampsiteIds`, never overwriting `ownerId`, `drawnAt`, `removed`, `waitingUserIds`, `entriesVersion`, `committedDrawId`, `manifestChunkCount`, `participantCount`, or `winnerCount`.
+
+**Cross-owner invitations and self-removal (US 02.04.08).** When creating or editing a lottery, the creator can invite active campsites owned by other users (`pendingCampsiteIds`), which atomically persists deterministic `LOTTERY_INVITE` notices (`invite_<lotteryId>_<campsiteId>`). An invited owner accepts via `acceptInvite(lotteryId, campsiteId, callerId, now)`: in one transaction it verifies the persisted `LOTTERY_INVITE` notice recipient, current active ownership, pending invite membership, editability (`editBlockedReason`), free/unheld offered nights, and that an invitee already on the waiting list leaves first, then moves `campsiteId` into `campsiteIds`, adds `callerId` to `ownerIds`, and marks the invite notice read (repeat calls return `AlreadyAccepted` idempotently). Participating owners see `Lottery.isOwnedBy(userId)` privileges (shared details, waiting list, owner broadcasts, blocked from joining), whereas Edit (`O10`), Draw Now (`closeRegistration(lotteryId, now, callerId)`), and inviting remain creator-only (`Lottery.isCreatedBy`). Owners remove their own campsites via `removeCampsiteFromLottery` (the creator cannot remove their last own campsite; removing a co-owner's last campsite drops them from `ownerIds`; `DeletionService.removeCampsite` uses `enforceEditable = false` to clean up `campsiteIds` and `ownerIds` when a co-owner campsite is soft-deleted while preserving entries, `waitingUserIds`, draw metadata, and reservations).
 
 **Starting the draw (US 02.05.01b).** Whenever the app opens, `DrawAndNotifyWorker` calls
 `getLotteriesToDraw(now)` and draws each one. It returns the lotteries where `Lottery.isDueForDraw(now)`
 is true: registration has ended, `drawnAt` is `null`, not removed, and the booking period hasn't ended.
 Firestore is only asked for `drawnAt == null` and the dates are checked on the phone, so no composite
-index is needed. The owner's Draw now button can also draw while registration is open: it calls
-`closeRegistration(lotteryId, now)` first, which in one transaction sets `registrationEnd` to `now`
+index is needed. The creator's Draw now button can also draw while registration is open: it calls
+`closeRegistration(lotteryId, now, callerId)` first, which in one transaction verifies creator ownership and sets `registrationEnd` to `now`
 (only if `Lottery.canOwnerDraw(now)`), so nobody can join after the winners are picked. The draw
 transaction still refuses to draw twice, so several phones running the check at once is safe.
 
@@ -229,9 +233,9 @@ returns `true`. Transactions need a connection, so rejecting fails offline.
 | recipientId | string | |
 | senderId | string | device ID, or `"system"` |
 | campsiteId | string? | |
-| lotteryId | string? | a WON tap opens Reserve for this lottery |
+| lotteryId | string? | a WON tap opens Reserve; a `LOTTERY_INVITE` tap opens Lottery Details |
 | reservationId | string? | reservation notifications open this reservation |
-| type | string | `WON`, `NOT_SELECTED`, `RESERVATION_CONFIRMED`, `RESERVATION_CANCELLED`, `RESERVATION_REJECTED`, `OWNER_BROADCAST`, `NEW_MESSAGE`, `CAMPSITE_REMOVED` |
+| type | string | `WON`, `NOT_SELECTED`, `RESERVATION_CONFIRMED`, `RESERVATION_CANCELLED`, `RESERVATION_REJECTED`, `OWNER_BROADCAST`, `NEW_MESSAGE`, `CAMPSITE_REMOVED`, `LOTTERY_INVITE` |
 | title, message | string | |
 | read | bool | |
 | shownOnDevice | bool | stops a phone notification showing twice |
@@ -239,11 +243,11 @@ returns `true`. Transactions need a connection, so rejecting fails offline.
 | createdAt | number | ms |
 
 Computed, never stored (T-13): `target` is the screen a tap opens, a `NotificationTarget`
-(`OpenReserve(lotteryId)` for `WON`, `OpenReservation(reservationId)` for `RESERVATION_*`,
-`OpenThread(reservationId)` for `NEW_MESSAGE`, `OpenCampsite(campsiteId)` for `NOT_SELECTED`,
-`OWNER_BROADCAST` and `CAMPSITE_REMOVED`), or `null` if the ID it needs is missing.
-`displayCategory` is the label the inbox shows: "Won", "Not selected", "Reservation",
-"Owner message", "Message" or "Campsite removed".
+(`OpenReserve(lotteryId)` for `WON`, `OpenLottery(lotteryId)` for `LOTTERY_INVITE`,
+`OpenReservation(reservationId)` for `RESERVATION_*`, `OpenThread(reservationId)` for `NEW_MESSAGE`,
+`OpenCampsite(campsiteId)` for `NOT_SELECTED`, `OWNER_BROADCAST` and `CAMPSITE_REMOVED`), or `null`
+if the ID it needs is missing. `displayCategory` is the label the inbox shows: "Won", "Not selected",
+"Reservation", "Owner message", "Message", "Campsite removed" or "Lottery invite".
 
 To send many at once (e.g. a draw's results), use `addAll(notifications)` (US 01.03.01). It saves each
 notification under its own `id`, in Firestore transactions of up to 500 (the most one allows), and
@@ -293,7 +297,7 @@ and one `createdAt`, so the owner's Sent list (US 02.10.02) and the admin log (U
 whitespace around it, or `null` if nothing is left, and then nothing is sent. `sendOwnerBroadcast`
 returns an `OwnerBroadcastResult`: `Sent(batchId, recipientCount)`, or `NobodyToNotify` (empty list or
 everyone opted out), `EmptyMessage`, `LotteryNotFound` (missing or removed) or `NotOwner` (the sender
-isn't the lottery's `ownerId`), which save nothing. A failed save (e.g. offline) throws; the Send
+fails `Lottery.isOwnedBy`), which save nothing. A failed save (e.g. offline) throws; the Send
 Notification screen keeps its `batchId` until a send works, so sending again writes the same IDs and
 nobody gets a second copy.
 
@@ -318,7 +322,7 @@ Users who turned notifications off on Settings (`notificationsEnabled = false`) 
 with no profile, or whose profile can't be read, is kept. The draw already does this, and owner
 broadcasts (02.10.01) skip opted-out users as described above; messages (02.12.01, 01.14.01),
 rejections (02.08.01) and phone notifications (T-14) must too. A reservation's own "Reservation confirmed" notice is still written inside
-`createReservation`, since it confirms what the user just did.
+`createReservation`, since it confirms what the user just did, and a `LOTTERY_INVITE` (`invite_<lotteryId>_<campsiteId>`, US 02.04.08) stays visible in the recipient's inbox even when device OS notifications are disabled (`showNewOnDevice` suppresses the phone alert).
 
 The inbox reads live with `listenToInbox(recipientId, listener)` (T-13): the `InboxListener` gets
 that user's notifications, newest first, straight away and on every change, until the returned
