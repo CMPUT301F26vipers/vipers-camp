@@ -451,9 +451,10 @@ class DeletionServiceTest {
                 images.deleteImage(id)
             }
         }
+        val flakyCampsites = FakeCampsiteRepository(campsites.getAllCampsites(), flakyImages)
         val flakyService = DeletionService(
-            profiles, campsites, lotteries, reservations, flakyImages,
-            NotificationService(notifications, campsites, profiles, lotteries),
+            profiles, flakyCampsites, lotteries, reservations, flakyImages,
+            NotificationService(notifications, flakyCampsites, profiles, lotteries),
         )
         val siteImage = images.getImage("site-photo")!!
 
@@ -463,12 +464,12 @@ class DeletionServiceTest {
         } catch (_: IOException) {
             // expected
         }
-        assertNull(campsites.getCampsite("sams-site")!!.imageId)
+        assertNull(flakyCampsites.getCampsite("sams-site")!!.imageId)
         assertNotNull(images.getImage("site-photo"))
 
         flakyService.removeImage(siteImage)
         assertNull(images.getImage("site-photo"))
-        assertNull(campsites.getCampsite("sams-site")!!.imageId)
+        assertNull(flakyCampsites.getCampsite("sams-site")!!.imageId)
     }
 
     @Test
