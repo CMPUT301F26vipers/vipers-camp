@@ -254,6 +254,7 @@ class CampsiteDetailsController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // Keep campsite details visible if loading reviews fails
                 reviews = emptyList()
             }
         } catch (e: CancellationException) {

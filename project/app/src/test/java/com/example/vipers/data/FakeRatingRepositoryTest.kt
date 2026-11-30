@@ -222,4 +222,58 @@ class FakeRatingRepositoryTest {
         org.junit.Assert.assertTrue(repo.removeReview("campsite-1", "user-1"))
         org.junit.Assert.assertFalse(repo.removeReview("campsite-1", "user-1"))
     }
+
+    @Test
+    fun rateCampsite_whenPreviouslyRemovedAndUpdatedWithoutNewReview_preservesReviewRemoved() =
+        runBlocking {
+            val initial = Rating(
+                id = "campsite-1_user-1",
+                campsiteId = "campsite-1",
+                userId = "user-1",
+                stars = 3,
+                reviewText = "Inappropriate content",
+                createdAt = 1000L,
+                reviewRemoved = true,
+            )
+            val repo = FakeRatingRepository(initial = listOf(initial))
+
+            val updated = repo.rateCampsite(
+                campsiteId = "campsite-1",
+                userId = "user-1",
+                stars = 5,
+                reviewText = null,
+                now = 2000L,
+            )
+
+            assertTrue(updated.reviewRemoved)
+            assertEquals(5, updated.stars)
+            assertEquals("Inappropriate content", updated.reviewText)
+        }
+
+    @Test
+    fun rateCampsite_whenPreviouslyRemovedAndUpdatedWithNewReview_clearsReviewRemoved() =
+        runBlocking {
+            val initial = Rating(
+                id = "campsite-1_user-1",
+                campsiteId = "campsite-1",
+                userId = "user-1",
+                stars = 3,
+                reviewText = "Inappropriate content",
+                createdAt = 1000L,
+                reviewRemoved = true,
+            )
+            val repo = FakeRatingRepository(initial = listOf(initial))
+
+            val updated = repo.rateCampsite(
+                campsiteId = "campsite-1",
+                userId = "user-1",
+                stars = 4,
+                reviewText = "New genuine review",
+                now = 3000L,
+            )
+
+            org.junit.Assert.assertFalse(updated.reviewRemoved)
+            assertEquals(4, updated.stars)
+            assertEquals("New genuine review", updated.reviewText)
+        }
 }

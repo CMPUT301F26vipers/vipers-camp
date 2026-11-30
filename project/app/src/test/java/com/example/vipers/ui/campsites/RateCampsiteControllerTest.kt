@@ -295,8 +295,9 @@ class RateCampsiteControllerTest {
 
     @Test
     fun fetchData_whenReservationRepositoryThrows_setsLoadError() = runBlocking {
-        val failingReservationRepo = object : ReservationRepository by FakeReservationRepository() {
-            override suspend fun getReservationsForUser(userId: String): List<Reservation> {
+        val failingReservationRepo =
+            object : ReservationRepository by FakeReservationRepository() {
+                override suspend fun getReservationsForUser(userId: String): List<Reservation> {
                 throw RuntimeException("Network error")
             }
         }
