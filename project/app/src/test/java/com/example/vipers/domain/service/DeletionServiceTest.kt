@@ -496,4 +496,65 @@ class DeletionServiceTest {
         assertEquals(EntryStatus.WAITING, sharedRepo.getEntry("creator-shared-lot", "kim")?.status)
         assertEquals(EntryStatus.WON, sharedRepo.getEntry("creator-shared-lot", "lee")?.status)
     }
+
+    @Test
+    fun removeCampsite_whenCleanupReportsRemovedButActiveLotteryStillContainsCampsite_throwsAndKeepsCampsiteAndPhoto() =
+        runBlocking {
+            val shared = Lottery(
+                id = "postcheck-lot",
+                ownerId = "alex",
+                ownerIds = listOf("alex", "sam"),
+                campsiteIds = listOf("alex-site", "sams-site"),
+            )
+            val backingRepo = FakeLotteryRepository(
+                initialLotteries = listOf(shared),
+                campsiteRepository = campsites,
+                notificationRepository = notifications,
+            )
+            var skipActualCleanupOnce = true
+            val staleCleanupRepo = object : LotteryRepository by backingRepo {
+                override suspend fun removeCampsiteFromLottery(
+                    lotteryId: String,
+                    campsiteId: String,
+                    callerId: String,
+                    now: Long,
+                    enforceEditable: Boolean,
+                ): RemoveCampsiteFromLotteryResult {
+                    if (skipActualCleanupOnce) {
+                        skipActualCleanupOnce = false
+                        // Simulates cleanup reporting Removed while the active lottery still lists the campsite
+                        return RemoveCampsiteFromLotteryResult.Removed
+                    }
+                    return backingRepo.removeCampsiteFromLottery(
+                        lotteryId = lotteryId,
+                        campsiteId = campsiteId,
+                        callerId = callerId,
+                        now = now,
+                        enforceEditable = enforceEditable,
+                    )
+                }
+            }
+            val samsSite = campsites.getCampsite("sams-site")!!
+            val svc = serviceWith(lotteryRepository = staleCleanupRepo)
+
+            var caught: IllegalStateException? = null
+            try {
+                svc.removeCampsite(samsSite, now, today)
+            } catch (e: IllegalStateException) {
+                caught = e
+            }
+
+            assertNotNull(caught)
+            assertEquals("Unable to remove campsite from shared lottery.", caught?.message)
+            assertFalse(campsites.getCampsite("sams-site")!!.removed)
+            assertNotNull(images.getImage("site-photo"))
+            assertEquals(listOf("alex-site", "sams-site"), backingRepo.getLottery("postcheck-lot")!!.campsiteIds)
+
+            // Retry actually detaches the campsite and lets soft-deletion finish
+            svc.removeCampsite(samsSite, now, today)
+            assertTrue(campsites.getCampsite("sams-site")!!.removed)
+            assertNull(images.getImage("site-photo"))
+            assertEquals(listOf("alex-site"), backingRepo.getLottery("postcheck-lot")!!.campsiteIds)
+            assertEquals(listOf("alex"), backingRepo.getLottery("postcheck-lot")!!.ownerIds)
+        }
 }

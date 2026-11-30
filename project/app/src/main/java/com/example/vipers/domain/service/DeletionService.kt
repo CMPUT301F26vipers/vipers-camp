@@ -114,6 +114,9 @@ class DeletionService(
                 }
             }
         }
+        if (lotteryRepository.getLotteriesForCampsite(campsite.id).isNotEmpty()) {
+            throw IllegalStateException("Unable to remove campsite from shared lottery.")
+        }
         campsite.imageId?.let { imageRepository.deleteImage(it) }
         // last, so a retry still finds this campsite and finishes the steps above
         campsiteRepository.removeCampsite(campsite.id)
