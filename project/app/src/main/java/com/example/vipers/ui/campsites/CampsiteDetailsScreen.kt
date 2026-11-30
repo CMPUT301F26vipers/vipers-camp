@@ -10,6 +10,7 @@
 package com.example.vipers.ui.campsites
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -151,6 +152,12 @@ fun CampsiteDetailsScreen(
                     onJoinClick = onJoinClick,
                     onReserve = onReserve,
                 )
+                if (controller.otherOpenLotteries.isNotEmpty()) {
+                    OtherOpenLotteriesSection(
+                        lotteries = controller.otherOpenLotteries,
+                        onLotteryClick = onJoinClick,
+                    )
+                }
                 CampsiteDetails(campsite, showSummary = false)
                 CampsiteMapButton(campsite, Modifier.fillMaxWidth())
 
@@ -334,6 +341,61 @@ private fun LotteryBox(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Links to additional open lotteries covering this campsite via [onLotteryClick]. */
+@Composable
+private fun OtherOpenLotteriesSection(
+    lotteries: List<Lottery>,
+    onLotteryClick: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("other_open_lotteries_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            "Other open lotteries",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        lotteries.forEach { lottery ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(GreenFill, RoundedCornerShape(10.dp))
+                    .clickable { onLotteryClick(lottery.id) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("other_open_lottery_${lottery.id}"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        "Open until ${formatDate(lottery.registrationEnd)}",
+                        color = Primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    lottery.nightsDescription?.let { nights ->
+                        Text(
+                            "Available: $nights",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMain,
+                        )
+                    }
+                }
+                Text(
+                    "View",
+                    color = Primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }

@@ -336,4 +336,63 @@ class WaitingListTest {
         composeRule.onAllNodesWithText("Sam Patel").assertCountEquals(0)
         composeRule.onNodeWithTag("button_send_notification").assertDoesNotExist()
     }
+
+    @Test
+    fun waitingList_whenCoOwnerLosesOwnershipWhileScreenStaysOpen_clearsListAndHidesSend() {
+        val futureNight = LocalDate.now().plusDays(10).toString()
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "hinton", ownerId = "owner-priya", name = "Hinton"),
+                Campsite(id = "dans-site", ownerId = "co-owner-dan", name = "Dan's Site"),
+            ),
+        ).also {
+            runBlocking {
+                it.saveAvailability(AvailabilityCalendar("hinton", openNights = listOf(futureNight)))
+                it.saveAvailability(AvailabilityCalendar("dans-site", openNights = listOf(futureNight)))
+            }
+        }
+        val notifs = FakeNotificationRepository()
+        val repo = FakeLotteryRepository(
+            notificationRepository = notifs,
+            campsiteRepository = campsites,
+        )
+        val lotId = runBlocking {
+            val id = repo.addLottery(
+                openLottery.copy(
+                    campsiteIds = listOf("hinton"),
+                    pendingCampsiteIds = listOf("dans-site"),
+                    nightsOffered = listOf(futureNight),
+                ),
+            )
+            assertTrue(repo.acceptInvite(id, "dans-site", "co-owner-dan", now) is AcceptInviteResult.Accepted)
+            repo.seedEntry(sam.copy(id = LotteryEntry.idFor(id, "sam"), lotteryId = id))
+            id
+        }
+        val controller = WaitingListController(repo, profiles, lotId, currentUserId = "co-owner-dan")
+        composeRule.setContent {
+            VipersTheme { WaitingListScreen(lotId, onBack = {}, onSendNotification = {}, controller = controller) }
+        }
+
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Sam Patel").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertShown("Sam Patel")
+        composeRule.onNodeWithTag("button_send_notification").assertIsDisplayed()
+
+        // Revoke ownership while WaitingListScreen remains open and without touching any waiting-list entry
+        runBlocking {
+            assertTrue(
+                repo.removeCampsiteFromLottery(lotId, "dans-site", "co-owner-dan", now)
+                    is RemoveCampsiteFromLotteryResult.Removed,
+            )
+        }
+
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("You do not have permission to view this waiting list.")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        assertShown("You do not have permission to view this waiting list.")
+        composeRule.onAllNodesWithText("Sam Patel").assertCountEquals(0)
+        composeRule.onNodeWithTag("button_send_notification").assertDoesNotExist()
+    }
 }

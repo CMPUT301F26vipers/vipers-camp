@@ -24,6 +24,7 @@ import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.ProfileRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 
@@ -127,11 +128,54 @@ class WaitingListController(
                 return
             }
             lottery = found
+            coroutineScope {
+                var entriesJob: Job? = null
+                try {
+                    lotteryRepository.observeLottery(lotteryId).collect { observed ->
+                        if (generation != watchGeneration) {
+                            entriesJob?.cancel()
+                            entriesJob = null
+                            return@collect
+                        }
+                        val active = observed?.takeIf { !it.removed }
+                        if (active == null) {
+                            entriesJob?.cancel()
+                            entriesJob = null
+                            clearWithError("Lottery not found.")
+                            return@collect
+                        }
+                        if (currentUserId.isBlank() || !active.isOwnedBy(currentUserId)) {
+                            entriesJob?.cancel()
+                            entriesJob = null
+                            clearWithError("You do not have permission to view this waiting list.")
+                            return@collect
+                        }
+                        lottery = active
+                        error = null
+                        if (entriesJob == null || entriesJob?.isActive != true) {
+                            entriesJob = launch { observeAndApplyEntries(generation) }
+                        }
+                    }
+                } finally {
+                    entriesJob?.cancel()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (generation == watchGeneration) {
+                clearWithError("Couldn't load the waiting list. Please try again.")
+            }
+        }
+    }
+
+    private suspend fun observeAndApplyEntries(generation: Long) {
+        try {
             lotteryRepository.observeEntries(lotteryId).collect { all ->
-                if (generation != watchGeneration) return@collect
+                if (generation != watchGeneration || !hasAccess) return@collect
                 val shown = all.filter { it.status != EntryStatus.REMOVED }.sortedBy { it.joinedAt }
                 val updatedNames = names + lookUpNewNames(shown)
-                if (generation != watchGeneration) return@collect
+                if (generation != watchGeneration || !hasAccess) return@collect
                 names = updatedNames
                 entries = shown
                 loading = false
@@ -139,14 +183,18 @@ class WaitingListController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (generation == watchGeneration) {
-                lottery = null
-                entries = emptyList()
-                names = emptyMap()
-                error = "Couldn't load the waiting list. Please try again."
-                loading = false
+            if (generation == watchGeneration && hasAccess) {
+                clearWithError("Couldn't load the waiting list. Please try again.")
             }
         }
+    }
+
+    private fun clearWithError(message: String) {
+        lottery = null
+        entries = emptyList()
+        names = emptyMap()
+        error = message
+        loading = false
     }
 
     /**

@@ -49,6 +49,10 @@ class CampsiteDetailsController(
     var userEntry by mutableStateOf<LotteryEntry?>(null)
         private set
 
+    /** Additional open lotteries covering this campsite aside from [activeLottery], earliest closing first. */
+    var otherOpenLotteries by mutableStateOf<List<Lottery>>(emptyList())
+        private set
+
     /**
      * How many spots remain on the active lottery's waiting list, or null if capacity is unlimited
      * or there is no active lottery.
@@ -114,6 +118,9 @@ class CampsiteDetailsController(
             } else {
                 lotteryRepository.getLotteriesForCampsite(campsiteId).filter { !it.removed }
             }
+            val openLotteries = candidateLotteries
+                .filter { it.canEntrantJoin(now) }
+                .sortedBy { it.registrationEnd }
 
             // Prioritize an existing valid winning entry whose booking period is still active
             val activeWin = if (currentUserId.isNotBlank()) {
@@ -136,9 +143,7 @@ class CampsiteDetailsController(
                 activeLottery = activeWin.first
                 userEntry = activeWin.second
             } else {
-                val active = candidateLotteries
-                    .filter { it.canEntrantJoin(now) }
-                    .minByOrNull { it.registrationEnd }
+                val active = openLotteries.firstOrNull()
 
                 if (active != null) {
                     activeLottery = active
@@ -167,6 +172,7 @@ class CampsiteDetailsController(
                     userEntry = drawnWithEntry?.second
                 }
             }
+            otherOpenLotteries = openLotteries.filter { it.id != activeLottery?.id }
             campsite = found
         } catch (e: CancellationException) {
             // the load was stopped on purpose (the controller is gone), so it didn't fail

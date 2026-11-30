@@ -2505,6 +2505,7 @@ class FakeRepositoryTest {
                 Campsite(id = "site-a", ownerId = "owner-a", name = "Site A"),
                 Campsite(id = "site-b", ownerId = "owner-b", name = "Site B"),
                 Campsite(id = "site-b-held", ownerId = "owner-b", name = "Site B Held"),
+                Campsite(id = "site-c", ownerId = "owner-c", name = "Site C"),
                 Campsite(id = "site-waiting", ownerId = "owner-w", name = "Site Waiting"),
             ),
         )
@@ -2513,6 +2514,7 @@ class FakeRepositoryTest {
         campsites.saveAvailability(
             AvailabilityCalendar("site-b-held", openNights = listOf("2027-07-01"), heldNights = listOf("2027-07-01")),
         )
+        campsites.saveAvailability(AvailabilityCalendar("site-c", openNights = listOf("2027-07-01")))
         campsites.saveAvailability(AvailabilityCalendar("site-waiting", openNights = listOf("2027-07-01")))
 
         val notifs = FakeNotificationRepository()
@@ -2521,7 +2523,7 @@ class FakeRepositoryTest {
             Lottery(
                 ownerId = "owner-a",
                 campsiteIds = listOf("site-a"),
-                pendingCampsiteIds = listOf("site-b", "site-b-held", "site-waiting"),
+                pendingCampsiteIds = listOf("site-b", "site-b-held", "site-c", "site-waiting"),
                 nightsOffered = listOf("2027-07-01"),
                 registrationStart = 1_000L,
                 registrationEnd = 2_000L,
@@ -2570,8 +2572,16 @@ class FakeRepositoryTest {
         assertFalse(repo.closeRegistration(lotId, now, callerId = "owner-b"))
         assertTrue(repo.closeRegistration(lotId, now, callerId = "owner-a"))
 
-        // Closed/locked lottery cannot accept remaining pending invites
-        assertTrue(repo.acceptInvite(lotId, "site-b-held", "owner-b", now) is AcceptInviteResult.Error)
+        // Closed/locked lottery cannot accept an otherwise eligible pending invite once past registrationEnd
+        val beforeClosedAccept = repo.getLottery(lotId)!!
+        assertEquals(
+            AcceptInviteResult.Error("Registration has closed; this lottery can no longer be edited."),
+            repo.acceptInvite(lotId, "site-c", "owner-c", now + 1L),
+        )
+        val afterClosedAccept = repo.getLottery(lotId)!!
+        assertEquals(beforeClosedAccept.campsiteIds, afterClosedAccept.campsiteIds)
+        assertEquals(beforeClosedAccept.ownerIds, afterClosedAccept.ownerIds)
+        assertEquals(beforeClosedAccept.pendingCampsiteIds, afterClosedAccept.pendingCampsiteIds)
     }
 
     @Test
@@ -2734,5 +2744,72 @@ class FakeRepositoryTest {
         val accepted = repo.getLottery(lotId)!!
         assertEquals(listOf("owner-a", "owner-b"), accepted.ownerIds)
         assertTrue(accepted.isOwnedBy("owner-b"))
+    }
+
+    @Test
+    fun updateLottery_reinviteResetsReadAndShownOnDeviceWhileKeepingAlreadyPendingNoticeUntouched() = runBlocking {
+        val initialNow = 1_500L
+        val reinviteNow = 1_750L
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "site-a", ownerId = "owner-a", name = "Site A"),
+                Campsite(id = "site-b", ownerId = "owner-b", name = "Site B"),
+                Campsite(id = "site-c", ownerId = "owner-c", name = "Site C"),
+            ),
+        )
+        campsites.saveAvailability(AvailabilityCalendar("site-a", openNights = listOf("2027-07-01")))
+        campsites.saveAvailability(AvailabilityCalendar("site-b", openNights = listOf("2027-07-01")))
+        campsites.saveAvailability(AvailabilityCalendar("site-c", openNights = listOf("2027-07-01")))
+        val notifs = FakeNotificationRepository()
+        val repo = FakeLotteryRepository(notificationRepository = notifs, campsiteRepository = campsites)
+
+        val lotId = repo.addLottery(
+            Lottery(
+                ownerId = "owner-a",
+                campsiteIds = listOf("site-a"),
+                pendingCampsiteIds = listOf("site-b", "site-c"),
+                nightsOffered = listOf("2027-07-01"),
+                registrationStart = 1_000L,
+                registrationEnd = 2_000L,
+                bookingStart = 3_000L,
+                bookingEnd = 4_000L,
+            ),
+        )
+
+        // Already-pending site-c has its notice marked read & shown before save
+        val pendingNoticeId = NotificationService.lotteryInviteNoticeId(lotId, "site-c")
+        notifs.markRead(pendingNoticeId)
+        notifs.markShownOnDevice(pendingNoticeId)
+        val pendingNoticeBefore = notifs.getNotificationsFor("owner-c").single { it.id == pendingNoticeId }
+
+        // site-b accepts, gets marked shownOnDevice as well, then leaves the lottery
+        assertEquals(AcceptInviteResult.Accepted, repo.acceptInvite(lotId, "site-b", "owner-b", initialNow))
+        val siteBNoticeId = NotificationService.lotteryInviteNoticeId(lotId, "site-b")
+        notifs.markShownOnDevice(siteBNoticeId)
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            repo.removeCampsiteFromLottery(lotId, "site-b", "owner-b", initialNow),
+        )
+
+        // Creator saves an edit re-inviting site-b while keeping site-c already pending
+        val current = repo.getLottery(lotId)!!
+        assertEquals(
+            UpdateLotteryResult.Success,
+            repo.updateLottery(
+                current.copy(pendingCampsiteIds = listOf("site-b", "site-c")),
+                callerId = "owner-a",
+                now = reinviteNow,
+            ),
+        )
+
+        val reinviteNotice = notifs.getNotificationsFor("owner-b").single { it.id == siteBNoticeId }
+        assertFalse(reinviteNotice.read)
+        assertFalse(reinviteNotice.shownOnDevice)
+        assertEquals(reinviteNow, reinviteNotice.createdAt)
+
+        val pendingNoticeAfter = notifs.getNotificationsFor("owner-c").single { it.id == pendingNoticeId }
+        assertEquals(pendingNoticeBefore.createdAt, pendingNoticeAfter.createdAt)
+        assertTrue(pendingNoticeAfter.read)
+        assertTrue(pendingNoticeAfter.shownOnDevice)
     }
 }

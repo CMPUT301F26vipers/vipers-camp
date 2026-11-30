@@ -25,6 +25,7 @@ import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.model.UserProfile
+import com.example.vipers.domain.repository.AcceptInviteResult
 import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.ProfileRepository
 import com.example.vipers.domain.repository.RemoveCampsiteFromLotteryResult
@@ -557,4 +558,84 @@ class DeletionServiceTest {
             assertEquals(listOf("alex-site"), backingRepo.getLottery("postcheck-lot")!!.campsiteIds)
             assertEquals(listOf("alex"), backingRepo.getLottery("postcheck-lot")!!.ownerIds)
         }
+
+    @Test
+    fun removeCampsite_clearsPendingInvitesAndHandlesAcceptanceBetweenLookupAndCleanup() = runBlocking {
+        campsites.saveAvailability(AvailabilityCalendar("alex-site", openNights = listOf("2027-05-05")))
+        campsites.saveAvailability(AvailabilityCalendar("sams-site", openNights = listOf("2027-05-05")))
+
+        val backingRepo = FakeLotteryRepository(
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+        val pendingId = backingRepo.addLottery(
+            Lottery(
+                ownerId = "alex",
+                campsiteIds = listOf("alex-site"),
+                pendingCampsiteIds = listOf("sams-site"),
+                nightsOffered = listOf("2027-05-05"),
+                registrationStart = now - 5_000L,
+                registrationEnd = now + 50_000L,
+                bookingStart = now + 60_000L,
+                bookingEnd = now + 120_000L,
+            ),
+        )
+        val racedId = backingRepo.addLottery(
+            Lottery(
+                ownerId = "alex",
+                campsiteIds = listOf("alex-site"),
+                pendingCampsiteIds = listOf("sams-site"),
+                nightsOffered = listOf("2027-05-05"),
+                registrationStart = now - 5_000L,
+                registrationEnd = now + 50_000L,
+                bookingStart = now + 60_000L,
+                bookingEnd = now + 120_000L,
+            ),
+        )
+
+        var acceptOnCleanupOnce = true
+        val racingRepo = object : LotteryRepository by backingRepo {
+            override suspend fun removeCampsiteFromLottery(
+                lotteryId: String,
+                campsiteId: String,
+                callerId: String,
+                now: Long,
+                enforceEditable: Boolean,
+            ): RemoveCampsiteFromLotteryResult {
+                if (acceptOnCleanupOnce && lotteryId == racedId && campsiteId == "sams-site") {
+                    acceptOnCleanupOnce = false
+                    // Simulates co-owner accepting the pending invite between lookup and cleanup
+                    assertEquals(
+                        AcceptInviteResult.Accepted,
+                        backingRepo.acceptInvite(racedId, "sams-site", "sam", now),
+                    )
+                }
+                return backingRepo.removeCampsiteFromLottery(
+                    lotteryId = lotteryId,
+                    campsiteId = campsiteId,
+                    callerId = callerId,
+                    now = now,
+                    enforceEditable = enforceEditable,
+                )
+            }
+        }
+
+        serviceWith(lotteryRepository = racingRepo).removeCampsite(campsites.getCampsite("sams-site")!!, now, today)
+
+        assertTrue(campsites.getCampsite("sams-site")!!.removed)
+        assertNull(images.getImage("site-photo"))
+        assertTrue(backingRepo.getLotteriesForCampsite("sams-site").isEmpty())
+        assertTrue(backingRepo.getLotteriesWithPendingCampsite("sams-site").isEmpty())
+
+        val pendingLottery = backingRepo.getLottery(pendingId)!!
+        assertFalse(pendingLottery.removed)
+        assertEquals(listOf("alex-site"), pendingLottery.campsiteIds)
+        assertTrue(pendingLottery.pendingCampsiteIds.isEmpty())
+
+        val racedLottery = backingRepo.getLottery(racedId)!!
+        assertFalse(racedLottery.removed)
+        assertEquals(listOf("alex-site"), racedLottery.campsiteIds)
+        assertEquals(listOf("alex"), racedLottery.ownerIds)
+        assertTrue(racedLottery.pendingCampsiteIds.isEmpty())
+    }
 }

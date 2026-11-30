@@ -27,6 +27,7 @@ import com.example.vipers.domain.service.NotificationService
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,6 +49,9 @@ class FakeLotteryRepository(
     /** Every entry, sent again after each change so [observeEntries] behaves like a Firestore listener. */
     private val allEntries = MutableStateFlow(entries.values.toList())
 
+    /** Every lottery by ID, sent again after each change so [observeLottery] behaves like Firestore. */
+    private val allLotteries = MutableStateFlow<Map<String, Lottery>>(emptyMap())
+
     init {
         for (entry in initialEntries) {
             if (entry.status == EntryStatus.WAITING) {
@@ -59,6 +63,7 @@ class FakeLotteryRepository(
                 }
             }
         }
+        allLotteries.value = lotteries.toMap()
     }
 
     override suspend fun addLottery(lottery: Lottery): String = mutex.withLock {
@@ -91,7 +96,7 @@ class FakeLotteryRepository(
             }
         }
         lotteries[id] = normalized
-        publish()
+        publishLotteries()
         id
     }
 
@@ -101,6 +106,10 @@ class FakeLotteryRepository(
 
     override suspend fun getLotteriesForCampsite(campsiteId: String): List<Lottery> = mutex.withLock {
         lotteries.values.filter { campsiteId in it.campsiteIds && !it.removed }
+    }
+
+    override suspend fun getLotteriesWithPendingCampsite(campsiteId: String): List<Lottery> = mutex.withLock {
+        lotteries.values.filter { campsiteId in it.pendingCampsiteIds && !it.removed }
     }
 
     override suspend fun updateLottery(
@@ -242,7 +251,7 @@ class FakeLotteryRepository(
             waitlistCapacity = normalizedLottery.waitlistCapacity,
         )
         lotteries[lottery.id] = updated
-        publish()
+        publishLotteries()
         UpdateLotteryResult.Success
     }
 
@@ -256,6 +265,7 @@ class FakeLotteryRepository(
         if (!lottery.canOwnerDraw(now)) return@withLock false
         if (now < lottery.registrationEnd) {
             lotteries[lotteryId] = lottery.copy(registrationEnd = now)
+            publishLotteries()
         }
         true
     }
@@ -303,6 +313,7 @@ class FakeLotteryRepository(
                     pendingCampsiteIds = cleanedPending,
                     ownerIds = updatedOwners,
                 )
+                publishLotteries()
             }
             if (!invite.read) notifsRepo.markRead(invite.id)
             return@withLock AcceptInviteResult.AlreadyAccepted
@@ -337,6 +348,7 @@ class FakeLotteryRepository(
             pendingCampsiteIds = lottery.pendingCampsiteIds.filter { it != campsiteId },
             ownerIds = (lottery.effectiveOwnerIds + callerId).distinct(),
         )
+        publishLotteries()
         if (!invite.read) notifsRepo.markRead(invite.id)
         AcceptInviteResult.Accepted
     }
@@ -369,6 +381,7 @@ class FakeLotteryRepository(
                     lotteries[lotteryId] = lottery.copy(
                         pendingCampsiteIds = lottery.pendingCampsiteIds.filter { it != campsiteId },
                     )
+                    publishLotteries()
                 }
                 RemoveCampsiteFromLotteryResult.Removed
             } else {
@@ -431,7 +444,7 @@ class FakeLotteryRepository(
             pendingCampsiteIds = lottery.pendingCampsiteIds.filter { it != campsiteId },
             ownerIds = updatedOwnerIds,
         )
-        publish()
+        publishLotteries()
         RemoveCampsiteFromLotteryResult.Removed
     }
 
@@ -471,11 +484,12 @@ class FakeLotteryRepository(
 
         val saved = entry.copy(id = id, status = EntryStatus.WAITING)
         entries[id] = saved
-        publish()
         lotteries[entry.lotteryId] = lottery.copy(
             entriesVersion = lottery.entriesVersion + 1,
             waitingUserIds = (lottery.waitingUserIds + entry.userId).distinct()
         )
+        publishLotteries()
+        publish()
         JoinWaitingListResult.Success
     }
 
@@ -488,11 +502,12 @@ class FakeLotteryRepository(
         if (entry.status != EntryStatus.WAITING) throw IllegalStateException("Entry is not WAITING")
 
         entries.remove(id)
-        publish()
         lotteries[lotteryId] = lottery.copy(
             entriesVersion = lottery.entriesVersion + 1,
             waitingUserIds = lottery.waitingUserIds.filter { it != userId }
         )
+        publishLotteries()
+        publish()
     }
 
     override suspend fun updateEntry(entry: LotteryEntry): Unit = mutex.withLock {
@@ -515,6 +530,7 @@ class FakeLotteryRepository(
     override suspend fun removeLottery(id: String): Unit = mutex.withLock {
         val lottery = lotteries[id] ?: return@withLock
         lotteries[id] = lottery.copy(removed = true)
+        publishLotteries()
     }
 
     override suspend fun removeEntry(lotteryId: String, userId: String): Boolean = mutex.withLock {
@@ -528,6 +544,7 @@ class FakeLotteryRepository(
                 entriesVersion = lottery.entriesVersion + 1,
                 waitingUserIds = lottery.waitingUserIds.filter { it != userId },
             )
+            publishLotteries()
         }
         publish()
         true
@@ -593,7 +610,6 @@ class FakeLotteryRepository(
     override suspend fun seedEntry(entry: LotteryEntry): Unit = mutex.withLock {
         val id = LotteryEntry.idFor(entry.lotteryId, entry.userId)
         entries[id] = entry.copy(id = id)
-        publish()
         val lottery = lotteries[entry.lotteryId]
         if (lottery != null) {
             val updatedWaitingIds = if (entry.status == EntryStatus.WAITING) {
@@ -602,7 +618,9 @@ class FakeLotteryRepository(
                 lottery.waitingUserIds.filter { it != entry.userId }
             }
             lotteries[entry.lotteryId] = lottery.copy(waitingUserIds = updatedWaitingIds)
+            publishLotteries()
         }
+        publish()
     }
 
     override suspend fun getEntry(lotteryId: String, userId: String): LotteryEntry? = mutex.withLock {
@@ -647,6 +665,7 @@ class FakeLotteryRepository(
             winnerCount = winnerCount,
         )
         lotteries[lotteryId] = updated
+        publishLotteries()
         DrawTransactionResult.Committed(updated)
     }
 
@@ -725,14 +744,22 @@ class FakeLotteryRepository(
                 }
             }
         }
-        publish()
-
         val updatedWaitingUserIds = lottery.waitingUserIds.filter { it !in winnerSet && it !in loserSet }
         lotteries[lotteryId] = lottery.copy(waitingUserIds = updatedWaitingUserIds)
+        publishLotteries()
+        publish()
     }
+
+    override fun observeLottery(lotteryId: String): Flow<Lottery?> =
+        allLotteries.map { it[lotteryId] }.distinctUntilChanged()
 
     override fun observeEntries(lotteryId: String): Flow<List<LotteryEntry>> =
         allEntries.map { all -> all.filter { it.lotteryId == lotteryId } }
+
+    /** Sends the current lotteries to [observeLottery] listeners; call after every change to [lotteries]. */
+    private fun publishLotteries() {
+        allLotteries.value = lotteries.toMap()
+    }
 
     /** Sends the current entries to [observeEntries] listeners; call after every change to [entries]. */
     private fun publish() {

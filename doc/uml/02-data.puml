@@ -45,6 +45,7 @@ package "domain.repository" {
     suspend addLottery(lottery: Lottery): String
     suspend getLottery(id: String): Lottery?
     suspend getLotteriesForCampsite(campsiteId: String): List<Lottery>
+    suspend getLotteriesWithPendingCampsite(campsiteId: String): List<Lottery>
     suspend getLotteriesToDraw(now: Long): List<Lottery>
     suspend closeRegistration(lotteryId: String, now: Long, callerId: String?): Boolean
     suspend updateLottery(lottery: Lottery, callerId: String, now: Long, zone: ZoneId): UpdateLotteryResult
@@ -59,6 +60,7 @@ package "domain.repository" {
     suspend getEntriesForUser(userId: String): List<LotteryEntry>
     suspend removeEntry(lotteryId: String, userId: String): Boolean
     suspend removeLottery(id: String)
+    observeLottery(lotteryId: String): Flow<Lottery?>
     observeEntries(lotteryId: String): Flow<List<LotteryEntry>>
     suspend stageManifestChunks(lotteryId: String, chunks: List<DrawManifestChunk>)
     suspend loadManifestChunks(lotteryId: String, drawId: String): List<DrawManifestChunk>

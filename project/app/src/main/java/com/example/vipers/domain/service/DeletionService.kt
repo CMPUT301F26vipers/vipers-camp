@@ -98,28 +98,47 @@ class DeletionService(
             )
         }
 
-        for (lottery in lotteryRepository.getLotteriesForCampsite(campsite.id)) {
+        val acceptedLotteries = lotteryRepository.getLotteriesForCampsite(campsite.id)
+        val handledIds = mutableSetOf<String>()
+        for (lottery in acceptedLotteries) {
+            handledIds.add(lottery.id)
             if (hasNoOtherCampsite(lottery, campsite.id)) {
                 removeLottery(lottery)
             } else {
-                val cleanup = lotteryRepository.removeCampsiteFromLottery(
-                    lotteryId = lottery.id,
-                    campsiteId = campsite.id,
-                    callerId = campsite.ownerId,
-                    now = now,
-                    enforceEditable = false,
-                )
-                if (cleanup is RemoveCampsiteFromLotteryResult.Error) {
-                    throw IllegalStateException("Unable to remove campsite from shared lottery.")
-                }
+                detachCampsiteFromLottery(lottery.id, campsite, now)
             }
         }
-        if (lotteryRepository.getLotteriesForCampsite(campsite.id).isNotEmpty()) {
+        for (lottery in lotteryRepository.getLotteriesWithPendingCampsite(campsite.id)) {
+            if (lottery.id !in handledIds) {
+                detachCampsiteFromLottery(lottery.id, campsite, now)
+            }
+        }
+        if (
+            lotteryRepository.getLotteriesForCampsite(campsite.id).isNotEmpty() ||
+            lotteryRepository.getLotteriesWithPendingCampsite(campsite.id).isNotEmpty()
+        ) {
             throw IllegalStateException("Unable to remove campsite from shared lottery.")
         }
         campsite.imageId?.let { imageRepository.deleteImage(it) }
         // last, so a retry still finds this campsite and finishes the steps above
         campsiteRepository.removeCampsite(campsite.id)
+    }
+
+    private suspend fun detachCampsiteFromLottery(
+        lotteryId: String,
+        campsite: Campsite,
+        now: Long,
+    ) {
+        val cleanup = lotteryRepository.removeCampsiteFromLottery(
+            lotteryId = lotteryId,
+            campsiteId = campsite.id,
+            callerId = campsite.ownerId,
+            now = now,
+            enforceEditable = false,
+        )
+        if (cleanup is RemoveCampsiteFromLotteryResult.Error) {
+            throw IllegalStateException("Unable to remove campsite from shared lottery.")
+        }
     }
 
     // True if every campsite [lottery] covers, other than [removingId], is already removed.

@@ -110,6 +110,7 @@ package "controllers (ViewModels)" {
   class CampsiteDetailsController <<ViewModel>> {
     campsite: Campsite?
     activeLottery: Lottery?
+    otherOpenLotteries: List<Lottery>
     userEntry: LotteryEntry?
     isJoined: Boolean
     isFull: Boolean

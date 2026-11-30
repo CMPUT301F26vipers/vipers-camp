@@ -84,6 +84,9 @@ interface LotteryRepository {
     /** Loads the lotteries that cover [campsiteId] and haven't been removed. */
     suspend fun getLotteriesForCampsite(campsiteId: String): List<Lottery>
 
+    /** Loads the non-removed lotteries that currently have a pending invite for [campsiteId]. */
+    suspend fun getLotteriesWithPendingCampsite(campsiteId: String): List<Lottery>
+
     /**
      * Loads the lotteries the app should draw at time [now] (US 02.05.01b): see
      * [Lottery.isDueForDraw]. The app checks this whenever it's opened.
@@ -247,6 +250,14 @@ interface LotteryRepository {
      * Preserves progressed or terminal statuses (RESERVED, DECLINED, EXPIRED, REMOVED).
      */
     suspend fun reconcileEntryStatuses(lotteryId: String, committedDrawId: String)
+
+    /**
+     * Live updates for the lottery document with this [lotteryId], or null when missing.
+     * The default sends the current lottery once so simple test doubles still work.
+     */
+    fun observeLottery(lotteryId: String): Flow<Lottery?> = flow {
+        emit(getLottery(lotteryId))
+    }
 
     /**
      * Every entry in [lotteryId], sent again each time an entry is added, changed or removed, so a

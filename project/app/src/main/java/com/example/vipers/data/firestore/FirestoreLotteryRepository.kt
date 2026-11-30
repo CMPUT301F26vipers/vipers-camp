@@ -73,15 +73,11 @@ class FirestoreLotteryRepository(
                 }
                 site
             }
-            val noticeSnaps = invitedSites.map { site ->
-                val noticeRef = notifications.document(NotificationService.lotteryInviteNoticeId(doc.id, site.id))
-                noticeRef to tx.get(noticeRef)
-            }
             tx.set(doc, normalized.toMap())
-            for ((site, noticePair) in invitedSites.zip(noticeSnaps)) {
-                val (noticeRef, existingSnap) = noticePair
+            for (site in invitedSites) {
+                val noticeRef = notifications.document(NotificationService.lotteryInviteNoticeId(doc.id, site.id))
                 val notice = NotificationService.lotteryInviteNotice(normalized, site, now)
-                tx.set(noticeRef, notice.keepingStateOf(existingSnap).toMap())
+                tx.set(noticeRef, notice.toMap())
             }
             doc.id
         }.await()
@@ -96,6 +92,13 @@ class FirestoreLotteryRepository(
     override suspend fun getLotteriesForCampsite(campsiteId: String): List<Lottery> =
         lotteries
             .whereArrayContains("campsiteIds", campsiteId)
+            .whereEqualTo("removed", false)
+            .get().await()
+            .documents.map { it.toLottery() }
+
+    override suspend fun getLotteriesWithPendingCampsite(campsiteId: String): List<Lottery> =
+        lotteries
+            .whereArrayContains("pendingCampsiteIds", campsiteId)
             .whereEqualTo("removed", false)
             .get().await()
             .documents.map { it.toLottery() }
@@ -451,11 +454,6 @@ class FirestoreLotteryRepository(
                     null
                 }
 
-                val noticeReads = addedPendingSites.map { site ->
-                    val ref = notifications.document(NotificationService.lotteryInviteNoticeId(stored.id, site.id))
-                    site to (ref to tx.get(ref))
-                }
-
                 val normalizedLottery = lottery.copy(
                     campsiteIds = finalCampsiteIds,
                     pendingCampsiteIds = finalPendingIds,
@@ -481,10 +479,10 @@ class FirestoreLotteryRepository(
                         "pendingCampsiteIds" to finalPendingIds,
                     ),
                 )
-                for ((site, noticePair) in noticeReads) {
-                    val (ref, existingSnap) = noticePair
+                for (site in addedPendingSites) {
+                    val ref = notifications.document(NotificationService.lotteryInviteNoticeId(stored.id, site.id))
                     val notice = NotificationService.lotteryInviteNotice(normalizedLottery, site, now)
-                    tx.set(ref, notice.keepingStateOf(existingSnap).toMap())
+                    tx.set(ref, notice.toMap())
                 }
                 UpdateLotteryResult.Success
             }.await()
@@ -914,6 +912,19 @@ class FirestoreLotteryRepository(
         if (newWaiting != currentWaiting) {
             lotteries.document(lotteryId).update("waitingUserIds", newWaiting).await()
         }
+    }
+
+    /** Listens to [lotteryId]'s document with a Firestore snapshot listener; stops when collection ends. */
+    override fun observeLottery(lotteryId: String): Flow<Lottery?> = callbackFlow {
+        val registration = lotteries.document(lotteryId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                trySend(if (snapshot != null && snapshot.exists()) snapshot.toLottery() else null)
+            }
+        awaitClose { registration.remove() }
     }
 
     /** Listens to [lotteryId]'s entries with a Firestore snapshot listener; stops when collection ends. */

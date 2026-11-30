@@ -20,6 +20,7 @@ import com.example.vipers.domain.repository.RemoveCampsiteFromLotteryResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -369,5 +370,73 @@ class WaitingListControllerTest {
         repo.joinWaitingList(entry("liam", joinedAt = 5_000), now = duringRegistration)
         assertTrue(controller.entries.isEmpty())
         assertTrue(controller.names.isEmpty())
+    }
+
+    @Test
+    fun watch_whenCoOwnerOwnershipRevokedWhileOpen_cancelsEntriesAndClearsWithoutRestartingOnJoin() = runTest {
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "hinton", ownerId = "owner-priya", name = "Hinton"),
+                Campsite(id = "dans-site", ownerId = "co-owner-dan", name = "Dan's Site"),
+            ),
+        )
+        val shared = lottery.copy(
+            ownerIds = listOf("owner-priya", "co-owner-dan"),
+            campsiteIds = listOf("hinton", "dans-site"),
+        )
+        val backing = FakeLotteryRepository(
+            initialLotteries = listOf(shared),
+            initialEntries = listOf(entry("sam", joinedAt = 1_000)),
+            campsiteRepository = campsites,
+        )
+        var observeEntriesCalls = 0
+        var entriesSubscriptionCancelled = false
+        var nameLookupCallsForAisha = 0
+        val trackingRepo = object : LotteryRepository by backing {
+            override fun observeEntries(lotteryId: String): Flow<List<LotteryEntry>> {
+                observeEntriesCalls++
+                return backing.observeEntries(lotteryId).onCompletion {
+                    entriesSubscriptionCancelled = true
+                }
+            }
+        }
+        val trackingProfiles = object : ProfileRepository by profiles {
+            override suspend fun getDisplayName(id: String): String {
+                if (id == "aisha") nameLookupCallsForAisha++
+                return profiles.getDisplayName(id)
+            }
+        }
+
+        val controller = controllerFor(trackingRepo, trackingProfiles, currentUserId = "co-owner-dan")
+        assertTrue(controller.hasAccess)
+        assertEquals(listOf("sam"), controller.entries.map { it.userId })
+        assertEquals("Sam Patel", controller.names["sam"])
+        assertEquals(1, observeEntriesCalls)
+
+        // Ordinary entrant join updates the lottery doc but must NOT restart observeEntries
+        backing.joinWaitingList(entry("liam", joinedAt = 2_000), now = duringRegistration)
+        assertEquals(listOf("sam", "liam"), controller.entries.map { it.userId })
+        assertEquals("Liam Chen", controller.names["liam"])
+        assertEquals(1, observeEntriesCalls)
+        assertFalse(entriesSubscriptionCancelled)
+
+        // Ownership revoked while screen stays open, without reloading or modifying any entry
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            backing.removeCampsiteFromLottery(lotteryId, "dans-site", "co-owner-dan", now = duringRegistration),
+        )
+
+        assertTrue(entriesSubscriptionCancelled)
+        assertFalse(controller.hasAccess)
+        assertNull(controller.lottery)
+        assertTrue(controller.entries.isEmpty())
+        assertTrue(controller.names.isEmpty())
+        assertEquals("You do not have permission to view this waiting list.", controller.error)
+
+        // Subsequent entrant join must not repopulate the list or resolve entrant names
+        backing.joinWaitingList(entry("aisha", joinedAt = 3_000), now = duringRegistration)
+        assertTrue(controller.entries.isEmpty())
+        assertTrue(controller.names.isEmpty())
+        assertEquals(0, nameLookupCallsForAisha)
     }
 }
