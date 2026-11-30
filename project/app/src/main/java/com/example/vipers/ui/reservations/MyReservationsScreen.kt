@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -61,6 +62,7 @@ import com.example.vipers.ui.theme.GreenFillStrong
 import com.example.vipers.ui.theme.Primary
 import com.example.vipers.ui.theme.Shapes
 import com.example.vipers.ui.theme.TextMuted
+import java.time.LocalDate
 
 private enum class MyReservationsTab(val label: String) {
     ACTIVE("Active"),
@@ -180,6 +182,7 @@ private fun ActiveTab(controller: ReservationController, onOpenReservation: (Str
 /** The Past tab: a loading indicator, a message, or the list of reservations (US 01.06.02). */
 @Composable
 private fun PastTab(controller: ReservationController, onOpenReservation: (String) -> Unit) {
+    val today = LocalDate.now()
     when {
         controller.isLoading ->
             Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -193,7 +196,12 @@ private fun PastTab(controller: ReservationController, onOpenReservation: (Strin
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(controller.myPast, key = { it.id }) { reservation ->
-                    MyReservationItem(reservation, onClick = { onOpenReservation(reservation.id) })
+                    val statusOverride = if (reservation.isCompleted(today)) "Completed" else null
+                    MyReservationItem(
+                        reservation = reservation,
+                        onClick = { onOpenReservation(reservation.id) },
+                        statusOverride = statusOverride,
+                    )
                 }
             }
     }
@@ -216,7 +224,11 @@ private fun TabMessage(text: String) {
 
 /** One reservation: the campsite name, its dates and guests, and its status, as in mockup E14. */
 @Composable
-private fun MyReservationItem(reservation: Reservation, onClick: () -> Unit) {
+private fun MyReservationItem(
+    reservation: Reservation,
+    onClick: () -> Unit,
+    statusOverride: String? = null,
+) {
     Surface(
         onClick = onClick,
         modifier = Modifier
@@ -237,15 +249,22 @@ private fun MyReservationItem(reservation: Reservation, onClick: () -> Unit) {
                     .background(GreenFillStrong, Shapes.small),
             )
             Column(Modifier.weight(1f)) {
-                Text(reservation.campsiteName, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = reservation.campsiteName,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                     text = formatStayDates(reservation.checkIn, reservation.checkOut) +
                         " · " + formatGuests(reservation.groupSize),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            StatusChip(reservation.status)
+            StatusChip(reservation.status, labelOverride = statusOverride)
             Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
         }
     }
@@ -253,14 +272,15 @@ private fun MyReservationItem(reservation: Reservation, onClick: () -> Unit) {
 
 /** A small rounded label with the status: green for Confirmed, red for Rejected, grey otherwise. */
 @Composable
-private fun StatusChip(status: ReservationStatus) {
+private fun StatusChip(status: ReservationStatus, labelOverride: String? = null) {
     val (textColor, fill) = when (status) {
         ReservationStatus.CONFIRMED -> Primary to GreenFill
         ReservationStatus.REJECTED -> Error to Error.copy(alpha = 0.12f)
         ReservationStatus.CANCELLED -> TextMuted to Divider
     }
+    val label = labelOverride ?: status.name.lowercase().replaceFirstChar { it.uppercase() }
     Text(
-        text = status.name.lowercase().replaceFirstChar { it.uppercase() },
+        text = label,
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.SemiBold,
         color = textColor,
