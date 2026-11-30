@@ -9,9 +9,13 @@ package com.example.vipers.data.fake
 import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.repository.CampsiteRepository
+import com.example.vipers.domain.repository.ImageRepository
 
 /** Keeps campsites in a map instead of Firestore. Pass [initial] to start with some campsites. */
-class FakeCampsiteRepository(initial: List<Campsite> = emptyList()) : CampsiteRepository {
+class FakeCampsiteRepository(
+    initial: List<Campsite> = emptyList(),
+    private val images: ImageRepository? = null,
+) : CampsiteRepository {
 
     // Campsites by ID, like documents in a Firestore collection.
     private val campsites = initial.associateBy { it.id }.toMutableMap()
@@ -67,10 +71,11 @@ class FakeCampsiteRepository(initial: List<Campsite> = emptyList()) : CampsiteRe
     }
 
     override suspend fun clearImageIfMatches(campsiteId: String, imageId: String) {
-        val saved = campsites[campsiteId] ?: return
-        if (saved.imageId == imageId) {
+        val saved = campsites[campsiteId]
+        if (saved != null && saved.imageId == imageId) {
             campsites[campsiteId] = saved.copy(imageId = null)
         }
+        images?.deleteImage(imageId)
     }
 
     /** Updates the campsite's rating totals after an entrant rates it (US 01.13.01). */

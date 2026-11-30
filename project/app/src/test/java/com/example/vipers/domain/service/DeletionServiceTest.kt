@@ -64,6 +64,7 @@ class DeletionServiceTest {
             Campsite(id = "sams-lake", ownerId = "sam", name = "Sam's Lake"),
             Campsite(id = "alex-site", ownerId = "alex", name = "Alex's Site"),
         ),
+        images,
     )
     private val lotteries = FakeLotteryRepository(
         initialLotteries = listOf(
@@ -477,14 +478,12 @@ class DeletionServiceTest {
         ).copy(id = "replacement-photo")
         images.addImage(replacement)
 
-        // Simulate concurrent replacement happening after getCampsite() reads the old imageId
+        // Simulate concurrent replacement happening before clearImageIfMatches runs
         val racingCampsites = object : CampsiteRepository by campsites {
-            override suspend fun getCampsite(id: String): Campsite? {
-                val result = campsites.getCampsite(id)
-                if (id == "sams-site") {
-                    campsites.updateCampsite(result!!.copy(imageId = "replacement-photo"))
-                }
-                return result
+            override suspend fun clearImageIfMatches(campsiteId: String, imageId: String) {
+                val current = campsites.getCampsite(campsiteId)!!
+                campsites.updateCampsite(current.copy(imageId = "replacement-photo"))
+                campsites.clearImageIfMatches(campsiteId, imageId)
             }
         }
         val racingService = DeletionService(

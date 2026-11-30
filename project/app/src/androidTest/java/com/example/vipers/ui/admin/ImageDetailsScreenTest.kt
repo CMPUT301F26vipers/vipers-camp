@@ -66,7 +66,7 @@ class ImageDetailsScreenTest {
         ).copy(id = "img-1")
         val campsite = Campsite(id = "c1", ownerId = "o1", name = "Pine Ridge", imageId = "img-1")
         val imageRepo = FakeImageRepository(listOf(image))
-        val campsiteRepo = FakeCampsiteRepository(listOf(campsite))
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsite), imageRepo)
         val controller = AdminController(
             campsiteRepository = campsiteRepo,
             profileRepository = FakeProfileRepository(),
@@ -114,7 +114,7 @@ class ImageDetailsScreenTest {
                 baseRepo.deleteImage(id)
             }
         }
-        val campsiteRepo = FakeCampsiteRepository(listOf(campsite))
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsite), failingRepo)
         val controller = AdminController(
             campsiteRepository = campsiteRepo,
             profileRepository = FakeProfileRepository(),
@@ -163,11 +163,12 @@ class ImageDetailsScreenTest {
                 baseRepo.deleteImage(id)
             }
         }
+        val campsiteRepo = FakeCampsiteRepository(images = slowRepo)
         val controller = AdminController(
-            campsiteRepository = FakeCampsiteRepository(),
+            campsiteRepository = campsiteRepo,
             profileRepository = FakeProfileRepository(),
             imageRepository = slowRepo,
-            deletionService = createDeletionService(imageRepo = slowRepo),
+            deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = slowRepo),
         )
         var backCalled = false
 

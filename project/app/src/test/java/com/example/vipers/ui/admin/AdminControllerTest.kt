@@ -1753,8 +1753,8 @@ class AdminControllerTest {
             FakePhotoReader.SAMPLE_JPEG, "o2", ImageAsset.OWNER_PROFILE, "u2", "Bob", 2000L,
         ).copy(id = "img-2")
 
-        val campsiteRepo = FakeCampsiteRepository(listOf(campsite))
         val imageRepo = FakeImageRepository(listOf(img1, img2))
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsite), imageRepo)
         val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = imageRepo)
 
         val viewModel = AdminController(
@@ -1781,9 +1781,10 @@ class AdminControllerTest {
     @Test
     fun fetchRemoveImage_missingOrBlankId_setsErrorWithoutCallingService() = runBlocking {
         val imageRepo = FakeImageRepository()
-        val deletionService = createDeletionService(imageRepo = imageRepo)
+        val campsiteRepo = FakeCampsiteRepository(images = imageRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = imageRepo)
         val viewModel = AdminController(
-            campsiteRepository = FakeCampsiteRepository(),
+            campsiteRepository = campsiteRepo,
             profileRepository = FakeProfileRepository(),
             imageRepository = imageRepo,
             deletionService = deletionService,
@@ -1814,9 +1815,10 @@ class AdminControllerTest {
                 baseRepo.deleteImage(id)
             }
         }
-        val deletionService = createDeletionService(imageRepo = failingRepo)
+        val campsiteRepo = FakeCampsiteRepository(images = failingRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = failingRepo)
         val viewModel = AdminController(
-            campsiteRepository = FakeCampsiteRepository(),
+            campsiteRepository = campsiteRepo,
             profileRepository = FakeProfileRepository(),
             imageRepository = failingRepo,
             deletionService = deletionService,
@@ -1856,9 +1858,10 @@ class AdminControllerTest {
                 baseRepo.deleteImage(id)
             }
         }
-        val deletionService = createDeletionService(imageRepo = slowRepo)
+        val campsiteRepo = FakeCampsiteRepository(images = slowRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = slowRepo)
         val viewModel = AdminController(
-            campsiteRepository = FakeCampsiteRepository(),
+            campsiteRepository = campsiteRepo,
             profileRepository = FakeProfileRepository(),
             imageRepository = slowRepo,
             deletionService = deletionService,
@@ -1896,9 +1899,10 @@ class AdminControllerTest {
                 return baseRepo.getAllImages()
             }
         }
-        val deletionService = createDeletionService(imageRepo = flakyRefreshRepo)
+        val campsiteRepo = FakeCampsiteRepository(images = flakyRefreshRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = flakyRefreshRepo)
         val viewModel = AdminController(
-            campsiteRepository = FakeCampsiteRepository(),
+            campsiteRepository = campsiteRepo,
             profileRepository = FakeProfileRepository(),
             imageRepository = flakyRefreshRepo,
             deletionService = deletionService,
@@ -1921,9 +1925,10 @@ class AdminControllerTest {
             FakePhotoReader.SAMPLE_JPEG, "o1", ImageAsset.OWNER_CAMPSITE, "c1", "Camp", 1000L,
         ).copy(id = "img-1")
         val imageRepo = FakeImageRepository(listOf(img))
-        val deletionService = createDeletionService(imageRepo = imageRepo)
+        val campsiteRepo = FakeCampsiteRepository(images = imageRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = imageRepo)
         val viewModel = AdminController(
-            campsiteRepository = FakeCampsiteRepository(),
+            campsiteRepository = campsiteRepo,
             profileRepository = FakeProfileRepository(),
             imageRepository = imageRepo,
             deletionService = deletionService,

@@ -109,27 +109,17 @@ class DeletionService(
     }
 
     /**
-     * Removes [image] (US 03.03.01): if its owning campsite or profile still references [image.id],
-     * clears that `imageId` reference and deletes [image.id] atomically without touching other
-     * fields or any replacement photo. Old or orphaned images are deleted without modifying any owner.
+     * Removes [image] (US 03.03.01): for campsite and profile images, atomically clears the
+     * owner's `imageId` if it still matches [image.id] and deletes [image.id] (including outdated
+     * or orphaned images).
      */
     suspend fun removeImage(image: ImageAsset) {
         if (image.id.isBlank()) return
         when (image.ownerType) {
-            ImageAsset.OWNER_CAMPSITE -> {
-                val campsite = campsiteRepository.getCampsite(image.ownerId)
-                if (campsite != null && campsite.imageId == image.id) {
-                    campsiteRepository.clearImageIfMatches(campsite.id, image.id)
-                }
-            }
-            ImageAsset.OWNER_PROFILE -> {
-                val profile = profileRepository.getProfile(image.ownerId)
-                if (profile != null && profile.imageId == image.id) {
-                    profileRepository.clearImageIfMatches(profile.id, image.id)
-                }
-            }
+            ImageAsset.OWNER_CAMPSITE -> campsiteRepository.clearImageIfMatches(image.ownerId, image.id)
+            ImageAsset.OWNER_PROFILE -> profileRepository.clearImageIfMatches(image.ownerId, image.id)
+            else -> imageRepository.deleteImage(image.id)
         }
-        imageRepository.deleteImage(image.id)
     }
 
     // True if every campsite [lottery] covers, other than [removingId], is already removed.

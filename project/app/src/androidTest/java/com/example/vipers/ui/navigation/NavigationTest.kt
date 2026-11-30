@@ -619,6 +619,7 @@ class NavigationTest {
         val imageRepo = FakeImageRepository(listOf(campImage, profileImage))
         val campsiteRepo = FakeCampsiteRepository(
             listOf(Campsite(id = "camp-1", ownerId = "owner-1", name = "Pine Ridge Camp", imageId = "img-1")),
+            imageRepo,
         )
         val profileRepo = FakeProfileRepository(
             listOf(
