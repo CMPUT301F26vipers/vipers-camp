@@ -65,4 +65,11 @@ class FakeCampsiteRepository(initial: List<Campsite> = emptyList()) : CampsiteRe
     override suspend fun saveAvailability(calendar: AvailabilityCalendar) {
         calendars[calendar.campsiteId] = calendar
     }
+
+    override suspend fun clearImageIfMatches(campsiteId: String, imageId: String) {
+        val saved = campsites[campsiteId] ?: return
+        if (saved.imageId == imageId) {
+            campsites[campsiteId] = saved.copy(imageId = null)
+        }
+    }
 }

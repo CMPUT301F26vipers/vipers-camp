@@ -15,6 +15,7 @@ package com.example.vipers.domain.service
 
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
+import com.example.vipers.domain.model.ImageAsset
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.repository.CampsiteRepository
@@ -105,6 +106,30 @@ class DeletionService(
         campsite.imageId?.let { imageRepository.deleteImage(it) }
         // last, so a retry still finds this campsite and finishes the steps above
         campsiteRepository.removeCampsite(campsite.id)
+    }
+
+    /**
+     * Removes [image] (US 03.03.01): if its owning campsite or profile still references [image.id],
+     * clears that `imageId` reference and deletes [image.id] atomically without touching other
+     * fields or any replacement photo. Old or orphaned images are deleted without modifying any owner.
+     */
+    suspend fun removeImage(image: ImageAsset) {
+        if (image.id.isBlank()) return
+        when (image.ownerType) {
+            ImageAsset.OWNER_CAMPSITE -> {
+                val campsite = campsiteRepository.getCampsite(image.ownerId)
+                if (campsite != null && campsite.imageId == image.id) {
+                    campsiteRepository.clearImageIfMatches(campsite.id, image.id)
+                }
+            }
+            ImageAsset.OWNER_PROFILE -> {
+                val profile = profileRepository.getProfile(image.ownerId)
+                if (profile != null && profile.imageId == image.id) {
+                    profileRepository.clearImageIfMatches(profile.id, image.id)
+                }
+            }
+        }
+        imageRepository.deleteImage(image.id)
     }
 
     // True if every campsite [lottery] covers, other than [removingId], is already removed.
