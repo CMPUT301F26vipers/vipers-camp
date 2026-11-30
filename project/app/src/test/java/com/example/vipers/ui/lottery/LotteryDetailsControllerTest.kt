@@ -9,14 +9,18 @@ import com.example.vipers.data.fake.FakeCampsiteRepository
 import com.example.vipers.data.fake.FakeLotteryRepository
 import com.example.vipers.data.fake.FakeNotificationRepository
 import com.example.vipers.data.fake.FakeProfileRepository
+import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
+import com.example.vipers.domain.model.Notification
+import com.example.vipers.domain.model.NotificationType
 import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.JoinWaitingListResult
 import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.UpdateLotteryResult
+import com.example.vipers.domain.service.NotificationService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
@@ -1190,5 +1194,172 @@ class LotteryDetailsControllerTest {
         assertNull(controller.lottery)
         assertEquals("Lottery not found.", controller.actionError)
         assertNull(lotteryRepository.getEntry(lotteryId, "user-entrant"))
+    }
+
+    // --- US 02.04.08 Cross-Owner Participation, Invites & Self-Removal Tests ---
+
+    @Test
+    fun coOwner_canViewWaitlistAndRemoveOwnCampsite_butCannotEditOrDrawOrJoin() = runTest {
+        val now = 1_500L
+        campsiteRepository.addCampsite(Campsite(id = "camp-a", ownerId = "owner-1", name = "Site A"))
+        campsiteRepository.addCampsite(Campsite(id = "camp-b", ownerId = "owner-2", name = "Site B"))
+        val shared = Lottery(
+            id = "shared-lot",
+            ownerId = "owner-1",
+            ownerIds = listOf("owner-1", "owner-2"),
+            campsiteIds = listOf("camp-a", "camp-b"),
+            nightsOffered = listOf("2027-06-01"),
+            registrationStart = 1_000L,
+            registrationEnd = 2_000L,
+            bookingStart = 3_000L,
+            bookingEnd = 4_000L,
+        )
+        val repo = FakeLotteryRepository(initialLotteries = listOf(shared), campsiteRepository = campsiteRepository)
+
+        val creatorController = LotteryDetailsController(
+            lotteryRepository = repo,
+            profileRepository = profileRepository,
+            lotteryId = "shared-lot",
+            currentUserId = "owner-1",
+            campsiteRepository = campsiteRepository,
+        )
+        creatorController.fetchData()
+        assertTrue(creatorController.isCreator)
+        assertTrue(creatorController.isOwner)
+        assertTrue(creatorController.canDraw(now))
+        assertFalse(creatorController.canRemoveCampsite(campsiteRepository.getCampsite("camp-a")!!, now))
+
+        val coOwnerController = LotteryDetailsController(
+            lotteryRepository = repo,
+            profileRepository = profileRepository,
+            lotteryId = "shared-lot",
+            currentUserId = "owner-2",
+            campsiteRepository = campsiteRepository,
+        )
+        coOwnerController.fetchData()
+        assertFalse(coOwnerController.isCreator)
+        assertTrue(coOwnerController.isOwner)
+        assertFalse(coOwnerController.canDraw(now))
+        assertTrue(coOwnerController.canRemoveCampsite(campsiteRepository.getCampsite("camp-b")!!, now))
+        assertFalse(coOwnerController.canRemoveCampsite(campsiteRepository.getCampsite("camp-a")!!, now))
+        assertFalse(coOwnerController.performJoin(groupSize = 1, now = now))
+        assertEquals("Owners cannot join their own lottery.", coOwnerController.actionError)
+
+        // Removing owner-2's last campsite ends coOwnerController.isOwner
+        assertTrue(coOwnerController.performRemoveOwnCampsite("camp-b", now = now))
+        assertFalse(coOwnerController.isOwner)
+        assertEquals(listOf("owner-1"), repo.getLottery("shared-lot")?.ownerIds)
+    }
+
+    @Test
+    fun pendingInvite_bindsToPersistedNoticeAndRecipient_andRequiresWaitingEntrantToLeaveFirst() = runTest {
+        val now = 1_500L
+        val notifs = FakeNotificationRepository()
+        val camps = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "camp-a", ownerId = "owner-1", name = "Site A", maxOccupancy = 6),
+                Campsite(id = "camp-b", ownerId = "owner-2", name = "Site B", maxOccupancy = 6),
+            ),
+        )
+        camps.saveAvailability(AvailabilityCalendar("camp-a", openNights = listOf("2027-06-01")))
+        camps.saveAvailability(AvailabilityCalendar("camp-b", openNights = listOf("2027-06-01")))
+        val repo = FakeLotteryRepository(notificationRepository = notifs, campsiteRepository = camps)
+        val lotId = repo.addLottery(
+            Lottery(
+                ownerId = "owner-1",
+                campsiteIds = listOf("camp-a"),
+                pendingCampsiteIds = listOf("camp-b"),
+                nightsOffered = listOf("2027-06-01"),
+                registrationStart = 1_000L,
+                registrationEnd = 2_000L,
+                bookingStart = 3_000L,
+                bookingEnd = 4_000L,
+            ),
+        )
+
+        // Wrong user sees no pending invites even if passed manually
+        val wrongUserController = LotteryDetailsController(
+            lotteryRepository = repo,
+            profileRepository = profileRepository,
+            lotteryId = lotId,
+            currentUserId = "stranger",
+            campsiteRepository = camps,
+            notificationRepository = notifs,
+        )
+        wrongUserController.fetchData()
+        assertTrue(wrongUserController.pendingInvitedCampsites.isEmpty())
+
+        // Owner-2 joins waiting list first, then opens invite -> accept fails until leaving
+        val inviteeController = LotteryDetailsController(
+            lotteryRepository = repo,
+            profileRepository = profileRepository,
+            lotteryId = lotId,
+            currentUserId = "owner-2",
+            campsiteRepository = camps,
+            notificationRepository = notifs,
+        )
+        inviteeController.fetchData()
+        assertEquals(listOf("camp-b"), inviteeController.pendingInvitedCampsites.map { it.id })
+
+        assertTrue(inviteeController.performJoin(groupSize = 1, now = now))
+        assertFalse(inviteeController.performAcceptInvite("camp-b", now = now))
+        assertEquals(
+            "Please leave the waiting list before accepting this lottery invite.",
+            inviteeController.inviteError,
+        )
+        assertTrue(inviteeController.isJoined)
+
+        assertTrue(inviteeController.performLeave())
+        assertTrue(inviteeController.performAcceptInvite("camp-b", now = now))
+        assertTrue(inviteeController.isOwner)
+        assertTrue(inviteeController.pendingInvitedCampsites.isEmpty())
+    }
+
+    @Test
+    fun revokedCreator_losesCreatorAndOwnerPrivilegesWhileCoOwnerKeepsAccess() = runTest {
+        val now = 1_500L
+        campsiteRepository.addCampsite(Campsite(id = "camp-a", ownerId = "owner-1", name = "Site A"))
+        campsiteRepository.addCampsite(Campsite(id = "camp-b", ownerId = "owner-2", name = "Site B"))
+        val revokedShared = Lottery(
+            id = "revoked-lot",
+            ownerId = "owner-1",
+            ownerIds = listOf("owner-2"),
+            campsiteIds = listOf("camp-b"),
+            nightsOffered = listOf("2027-06-01"),
+            registrationStart = 1_000L,
+            registrationEnd = 2_000L,
+            bookingStart = 3_000L,
+            bookingEnd = 4_000L,
+            drawnAt = 1_400L,
+            creatorRevoked = true,
+        )
+        val repo = FakeLotteryRepository(
+            initialLotteries = listOf(revokedShared),
+            campsiteRepository = campsiteRepository,
+        )
+
+        val creatorController = LotteryDetailsController(
+            lotteryRepository = repo,
+            profileRepository = profileRepository,
+            lotteryId = "revoked-lot",
+            currentUserId = "owner-1",
+            campsiteRepository = campsiteRepository,
+        )
+        creatorController.fetchData()
+        assertFalse(creatorController.isCreator)
+        assertFalse(creatorController.isOwner)
+        assertFalse(creatorController.canDraw(now))
+        assertFalse(creatorController.canRemoveCampsite(campsiteRepository.getCampsite("camp-a")!!, now))
+
+        val coOwnerController = LotteryDetailsController(
+            lotteryRepository = repo,
+            profileRepository = profileRepository,
+            lotteryId = "revoked-lot",
+            currentUserId = "owner-2",
+            campsiteRepository = campsiteRepository,
+        )
+        coOwnerController.fetchData()
+        assertFalse(coOwnerController.isCreator)
+        assertTrue(coOwnerController.isOwner)
     }
 }

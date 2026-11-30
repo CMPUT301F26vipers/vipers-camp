@@ -25,14 +25,18 @@ import com.example.vipers.domain.model.Region
 import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.model.UserProfile
+import com.example.vipers.domain.repository.AcceptInviteResult
 import com.example.vipers.domain.repository.DeclineTransactionResult
 import com.example.vipers.domain.repository.InboxListener
 import com.example.vipers.domain.repository.JoinWaitingListResult
 import com.example.vipers.domain.repository.NotificationRepository
+import com.example.vipers.domain.repository.RemoveCampsiteFromLotteryResult
 import com.example.vipers.domain.repository.ReserveResult
 import com.example.vipers.domain.repository.UpdateLotteryResult
 import com.example.vipers.domain.service.NotificationService
+import com.example.vipers.domain.service.OwnerBroadcastResult
 import com.example.vipers.ui.lottery.LotteryDrawer
+import com.example.vipers.ui.lottery.WaitingListController
 import java.io.IOException
 import java.util.Random
 import kotlinx.coroutines.CoroutineStart
@@ -2388,5 +2392,569 @@ class FakeRepositoryTest {
             pineLake.getAvailability("site-1").heldNights,
         )
         assertTrue(pineLakeInbox.getNotificationsFor("user-1").isEmpty())
+    }
+
+    // --- US 02.04.08 Cross-Owner Lottery Tests ---
+
+    @Test
+    fun legacyLotteryWithoutOwnerIds_fallsBackToOwnerId() {
+        val legacy = Lottery(id = "legacy-1", ownerId = "creator-1", campsiteIds = listOf("site-a"))
+        assertEquals(listOf("creator-1"), legacy.effectiveOwnerIds)
+        assertTrue(legacy.isCreatedBy("creator-1"))
+        assertTrue(legacy.isOwnedBy("creator-1"))
+        assertFalse(legacy.isOwnedBy("co-owner-2"))
+    }
+
+    @Test
+    fun addLottery_withPendingInvites_keepsCampsiteIdsAcceptedOnlyAndSavesDeterministicNotice() = runBlocking {
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "site-a", ownerId = "owner-a", name = "Pine Ridge"),
+                Campsite(id = "site-b", ownerId = "owner-b", name = "Cedar Bend"),
+            ),
+        )
+        val notifs = FakeNotificationRepository()
+        val repo = FakeLotteryRepository(notificationRepository = notifs, campsiteRepository = campsites)
+
+        val id = repo.addLottery(
+            Lottery(
+                ownerId = "owner-a",
+                campsiteIds = listOf("site-a"),
+                pendingCampsiteIds = listOf("site-b"),
+                nightsOffered = listOf("2027-07-01"),
+                registrationStart = 1_000L,
+                registrationEnd = 2_000L,
+                bookingStart = 3_000L,
+                bookingEnd = 4_000L,
+            ),
+        )
+
+        val saved = repo.getLottery(id)!!
+        assertEquals(listOf("owner-a"), saved.ownerIds)
+        assertEquals(listOf("site-a"), saved.campsiteIds)
+        assertEquals(listOf("site-b"), saved.pendingCampsiteIds)
+
+        val notice = notifs.getNotificationsFor("owner-b").single()
+        assertEquals(NotificationService.lotteryInviteNoticeId(id, "site-b"), notice.id)
+        assertEquals(NotificationType.LOTTERY_INVITE, notice.type)
+        assertEquals("owner-a", notice.senderId)
+        assertEquals(id, notice.lotteryId)
+        assertEquals("site-b", notice.campsiteId)
+        assertEquals(NotificationTarget.OpenLottery(id), notice.target)
+    }
+
+    @Test
+    fun updateLottery_preservesConcurrentAcceptanceAndPendingInvites_andValidatesAcceptedCoOwnerCalendars() = runBlocking {
+        val now = 1_500L
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "site-a", ownerId = "owner-a", name = "Site A"),
+                Campsite(id = "site-b", ownerId = "owner-b", name = "Site B"),
+                Campsite(id = "site-c", ownerId = "owner-c", name = "Site C"),
+                Campsite(id = "site-d", ownerId = "owner-d", name = "Site D"),
+            ),
+        )
+        campsites.saveAvailability(AvailabilityCalendar("site-a", openNights = listOf("2027-07-01", "2027-07-02")))
+        campsites.saveAvailability(AvailabilityCalendar("site-b", openNights = listOf("2027-07-01"))) // missing 07-02
+        campsites.saveAvailability(AvailabilityCalendar("site-c", openNights = listOf("2027-07-01", "2027-07-02")))
+
+        val notifs = FakeNotificationRepository()
+        val stored = Lottery(
+            id = "lot-1",
+            ownerId = "owner-a",
+            ownerIds = listOf("owner-a", "owner-b"),
+            campsiteIds = listOf("site-a", "site-b"),
+            pendingCampsiteIds = listOf("site-c"),
+            nightsOffered = listOf("2027-07-01"),
+            registrationStart = 1_000L,
+            registrationEnd = 2_000L,
+            bookingStart = 3_000L,
+            bookingEnd = 4_000L,
+        )
+        val originalPendingNotice = NotificationService.lotteryInviteNotice(stored, campsites.getCampsite("site-c")!!, now = 1_100L)
+        notifs.saveNotification(originalPendingNotice.copy(read = true))
+
+        val repo = FakeLotteryRepository(
+            initialLotteries = listOf(stored),
+            notificationRepository = notifs,
+            campsiteRepository = campsites,
+        )
+
+        // Co-owner cannot edit
+        assertEquals(
+            UpdateLotteryResult.Error("You do not own this lottery"),
+            repo.updateLottery(stored.copy(winnersCount = 2), callerId = "owner-b", now = now),
+        )
+
+        // Creator cannot drop their own last campsite via Edit even if site-b is accepted
+        assertEquals(
+            UpdateLotteryResult.Error("Select a campsite"),
+            repo.updateLottery(stored.copy(campsiteIds = listOf("site-b")), callerId = "owner-a", now = now),
+        )
+
+        // Creator adding night 2027-07-02 fails because accepted co-owner site-b is unavailable on 07-02
+        val badNightRes = repo.updateLottery(
+            stored.copy(campsiteIds = listOf("site-a"), nightsOffered = listOf("2027-07-01", "2027-07-02")),
+            callerId = "owner-a",
+            now = now,
+        )
+        assertTrue(badNightRes is UpdateLotteryResult.Error)
+
+        // Stale draft without site-b or site-c still preserves both and adds new invite site-d without resetting site-c notice
+        val okRes = repo.updateLottery(
+            stored.copy(
+                campsiteIds = listOf("site-a"),
+                pendingCampsiteIds = listOf("site-d"),
+                winnersCount = 4,
+            ),
+            callerId = "owner-a",
+            now = now,
+        )
+        assertEquals(UpdateLotteryResult.Success, okRes)
+
+        val updated = repo.getLottery("lot-1")!!
+        assertEquals(listOf("site-a", "site-b"), updated.campsiteIds)
+        assertEquals(listOf("owner-a", "owner-b"), updated.ownerIds)
+        assertEquals(listOf("site-c", "site-d"), updated.pendingCampsiteIds)
+        assertEquals(4, updated.winnersCount)
+        // Original pending notice kept untouched (not overwritten, remains read = true)
+        val siteCNotice = notifs.getNotificationsFor("owner-c").single()
+        assertEquals(1_100L, siteCNotice.createdAt)
+        assertTrue(siteCNotice.read)
+        // New invite notice created for owner-d
+        assertEquals(1, notifs.getNotificationsFor("owner-d").size)
+    }
+
+    @Test
+    fun acceptInvite_coversHappyPathIdempotencyAndSecurityAndValidityGuards() = runBlocking {
+        val now = 1_500L
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "site-a", ownerId = "owner-a", name = "Site A"),
+                Campsite(id = "site-b", ownerId = "owner-b", name = "Site B"),
+                Campsite(id = "site-b-held", ownerId = "owner-b", name = "Site B Held"),
+                Campsite(id = "site-c", ownerId = "owner-c", name = "Site C"),
+                Campsite(id = "site-waiting", ownerId = "owner-w", name = "Site Waiting"),
+            ),
+        )
+        campsites.saveAvailability(AvailabilityCalendar("site-a", openNights = listOf("2027-07-01")))
+        campsites.saveAvailability(AvailabilityCalendar("site-b", openNights = listOf("2027-07-01")))
+        campsites.saveAvailability(
+            AvailabilityCalendar("site-b-held", openNights = listOf("2027-07-01"), heldNights = listOf("2027-07-01")),
+        )
+        campsites.saveAvailability(AvailabilityCalendar("site-c", openNights = listOf("2027-07-01")))
+        campsites.saveAvailability(AvailabilityCalendar("site-waiting", openNights = listOf("2027-07-01")))
+
+        val notifs = FakeNotificationRepository()
+        val repo = FakeLotteryRepository(notificationRepository = notifs, campsiteRepository = campsites)
+        val lotId = repo.addLottery(
+            Lottery(
+                ownerId = "owner-a",
+                campsiteIds = listOf("site-a"),
+                pendingCampsiteIds = listOf("site-b", "site-b-held", "site-c", "site-waiting"),
+                nightsOffered = listOf("2027-07-01"),
+                registrationStart = 1_000L,
+                registrationEnd = 2_000L,
+                bookingStart = 3_000L,
+                bookingEnd = 4_000L,
+            ),
+        )
+
+        // Wrong recipient rejected
+        assertTrue(repo.acceptInvite(lotId, "site-b", "other-user", now) is AcceptInviteResult.Error)
+
+        // Held/unavailable night rejected
+        assertTrue(repo.acceptInvite(lotId, "site-b-held", "owner-b", now) is AcceptInviteResult.Error)
+
+        // Waiting entrant rejected and WAITING entry preserved
+        assertEquals(
+            JoinWaitingListResult.Success,
+            repo.joinWaitingList(LotteryEntry(lotteryId = lotId, userId = "owner-w", groupSize = 1), now),
+        )
+        val waitingErr = repo.acceptInvite(lotId, "site-waiting", "owner-w", now)
+        assertEquals(
+            AcceptInviteResult.Error("Please leave the waiting list before accepting this lottery invite."),
+            waitingErr,
+        )
+        assertEquals(EntryStatus.WAITING, repo.getEntry(lotId, "owner-w")?.status)
+
+        // Happy path accept
+        assertEquals(AcceptInviteResult.Accepted, repo.acceptInvite(lotId, "site-b", "owner-b", now))
+        val afterAccept = repo.getLottery(lotId)!!
+        assertEquals(listOf("site-a", "site-b"), afterAccept.campsiteIds)
+        assertEquals(listOf("owner-a", "owner-b"), afterAccept.ownerIds)
+        assertFalse("site-b" in afterAccept.pendingCampsiteIds)
+        assertTrue(notifs.getNotificationsFor("owner-b").first { it.campsiteId == "site-b" }.read)
+
+        // Repeated acceptance is idempotent without duplicates
+        assertEquals(AcceptInviteResult.AlreadyAccepted, repo.acceptInvite(lotId, "site-b", "owner-b", now))
+        val afterRepeat = repo.getLottery(lotId)!!
+        assertEquals(listOf("site-a", "site-b"), afterRepeat.campsiteIds)
+        assertEquals(listOf("owner-a", "owner-b"), afterRepeat.ownerIds)
+
+        // Accepted co-owner cannot join waiting list, and cannot close registration
+        assertTrue(
+            repo.joinWaitingList(LotteryEntry(lotteryId = lotId, userId = "owner-b", groupSize = 1), now)
+                is JoinWaitingListResult.Error,
+        )
+        assertFalse(repo.closeRegistration(lotId, now, callerId = "owner-b"))
+        assertTrue(repo.closeRegistration(lotId, now, callerId = "owner-a"))
+
+        // Closed/locked lottery cannot accept an otherwise eligible pending invite once past registrationEnd
+        val beforeClosedAccept = repo.getLottery(lotId)!!
+        assertEquals(
+            AcceptInviteResult.Error("Registration has closed; this lottery can no longer be edited."),
+            repo.acceptInvite(lotId, "site-c", "owner-c", now + 1L),
+        )
+        val afterClosedAccept = repo.getLottery(lotId)!!
+        assertEquals(beforeClosedAccept.campsiteIds, afterClosedAccept.campsiteIds)
+        assertEquals(beforeClosedAccept.ownerIds, afterClosedAccept.ownerIds)
+        assertEquals(beforeClosedAccept.pendingCampsiteIds, afterClosedAccept.pendingCampsiteIds)
+    }
+
+    @Test
+    fun acceptInvite_rejectsTransferredCampsiteAndMissingNotice() = runBlocking {
+        val now = 1_500L
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "site-a", ownerId = "owner-a", name = "Site A"),
+                Campsite(id = "site-b", ownerId = "owner-b", name = "Site B"),
+            ),
+        )
+        campsites.saveAvailability(AvailabilityCalendar("site-a", openNights = listOf("2027-07-01")))
+        campsites.saveAvailability(AvailabilityCalendar("site-b", openNights = listOf("2027-07-01")))
+        val notifs = FakeNotificationRepository()
+        val repo = FakeLotteryRepository(notificationRepository = notifs, campsiteRepository = campsites)
+        val lotId = repo.addLottery(
+            Lottery(
+                ownerId = "owner-a",
+                campsiteIds = listOf("site-a"),
+                pendingCampsiteIds = listOf("site-b"),
+                nightsOffered = listOf("2027-07-01"),
+                registrationStart = 1_000L,
+                registrationEnd = 2_000L,
+                bookingStart = 3_000L,
+                bookingEnd = 4_000L,
+            ),
+        )
+
+        // Transferred ownership after invite was sent -> owner-b can no longer accept
+        campsites.addCampsite(campsites.getCampsite("site-b")!!.copy(ownerId = "owner-new"))
+        assertTrue(repo.acceptInvite(lotId, "site-b", "owner-b", now) is AcceptInviteResult.Error)
+        // owner-new was not the original recipient of the persisted invite -> also rejected
+        assertTrue(repo.acceptInvite(lotId, "site-b", "owner-new", now) is AcceptInviteResult.Error)
+
+        // Missing invite notice even when pendingCampsiteIds has a campsite owned by caller -> rejected
+        val strayRepo = FakeLotteryRepository(
+            initialLotteries = listOf(
+                Lottery(
+                    id = "stray-lot",
+                    ownerId = "owner-a",
+                    campsiteIds = listOf("site-a"),
+                    pendingCampsiteIds = listOf("site-b"),
+                    nightsOffered = listOf("2027-07-01"),
+                    registrationStart = 1_000L,
+                    registrationEnd = 2_000L,
+                    bookingStart = 3_000L,
+                    bookingEnd = 4_000L,
+                ),
+            ),
+            notificationRepository = FakeNotificationRepository(),
+            campsiteRepository = campsites,
+        )
+        assertTrue(strayRepo.acceptInvite("stray-lot", "site-b", "owner-new", now) is AcceptInviteResult.Error)
+    }
+
+    @Test
+    fun removeCampsiteFromLottery_enforcesOwnershipLastCreatorSiteAndOwnerIdsSync() = runBlocking {
+        val now = 1_500L
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "site-a1", ownerId = "owner-a", name = "A1"),
+                Campsite(id = "site-a2", ownerId = "owner-a", name = "A2"),
+                Campsite(id = "site-b1", ownerId = "owner-b", name = "B1"),
+                Campsite(id = "site-b2", ownerId = "owner-b", name = "B2"),
+            ),
+        )
+        val lottery = Lottery(
+            id = "lot-1",
+            ownerId = "owner-a",
+            ownerIds = listOf("owner-a", "owner-b"),
+            campsiteIds = listOf("site-a1", "site-a2", "site-b1", "site-b2"),
+            nightsOffered = listOf("2027-07-01"),
+            registrationStart = 1_000L,
+            registrationEnd = 2_000L,
+            bookingStart = 3_000L,
+            bookingEnd = 4_000L,
+        )
+        val repo = FakeLotteryRepository(initialLotteries = listOf(lottery), campsiteRepository = campsites)
+
+        // Co-owner cannot remove creator's site
+        assertTrue(
+            repo.removeCampsiteFromLottery("lot-1", "site-a1", "owner-b", now) is RemoveCampsiteFromLotteryResult.Error,
+        )
+
+        // Co-owner removes B1 (still has B2 -> stays in ownerIds)
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            repo.removeCampsiteFromLottery("lot-1", "site-b1", "owner-b", now),
+        )
+        assertEquals(listOf("owner-a", "owner-b"), repo.getLottery("lot-1")?.ownerIds)
+
+        // Co-owner removes B2 (last site -> dropped from ownerIds)
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            repo.removeCampsiteFromLottery("lot-1", "site-b2", "owner-b", now),
+        )
+        assertEquals(listOf("owner-a"), repo.getLottery("lot-1")?.ownerIds)
+
+        // Creator removes A1 (still has A2 -> allowed), then tries A2 (last own site -> blocked)
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            repo.removeCampsiteFromLottery("lot-1", "site-a1", "owner-a", now),
+        )
+        assertTrue(
+            repo.removeCampsiteFromLottery("lot-1", "site-a2", "owner-a", now) is RemoveCampsiteFromLotteryResult.Error,
+        )
+    }
+
+    @Test
+    fun addLottery_initializesOwnerIdsFromCreatorAlone_untilInviteIsAccepted() = runBlocking {
+        val now = 1_500L
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "site-a", ownerId = "owner-a", name = "Site A"),
+                Campsite(id = "site-b", ownerId = "owner-b", name = "Site B"),
+            ),
+        )
+        campsites.saveAvailability(AvailabilityCalendar("site-a", openNights = listOf("2027-07-01")))
+        campsites.saveAvailability(AvailabilityCalendar("site-b", openNights = listOf("2027-07-01")))
+        val notifs = FakeNotificationRepository()
+        val profiles = FakeProfileRepository(
+            listOf(
+                UserProfile(id = "owner-a", name = "Alice"),
+                UserProfile(id = "owner-b", name = "Bob"),
+                UserProfile(id = "entrant-1", name = "Sam"),
+            ),
+        )
+        val repo = FakeLotteryRepository(notificationRepository = notifs, campsiteRepository = campsites)
+
+        // Proposed co-owner in ownerIds must be ignored at creation time before invite acceptance
+        val lotId = repo.addLottery(
+            Lottery(
+                ownerId = "owner-a",
+                ownerIds = listOf("owner-a", "owner-b"),
+                campsiteIds = listOf("site-a"),
+                pendingCampsiteIds = listOf("site-b"),
+                nightsOffered = listOf("2027-07-01"),
+                registrationStart = 1_000L,
+                registrationEnd = 2_000L,
+                bookingStart = 3_000L,
+                bookingEnd = 4_000L,
+            ),
+        )
+        repo.joinWaitingList(LotteryEntry(lotteryId = lotId, userId = "entrant-1", groupSize = 1), now)
+
+        val saved = repo.getLottery(lotId)!!
+        assertEquals(listOf("owner-a"), saved.ownerIds)
+        assertFalse(saved.isOwnedBy("owner-b"))
+
+        // Proposed co-owner cannot broadcast or access waiting list before accepting
+        val notifService = NotificationService(notifs, campsites, profiles, repo)
+        assertEquals(OwnerBroadcastResult.NotOwner, notifService.sendOwnerBroadcast("owner-b", lotId, "Hello"))
+        val unauthorizedWl = WaitingListController(repo, profiles, lotId, currentUserId = "owner-b")
+        unauthorizedWl.watch()
+        assertFalse(unauthorizedWl.hasAccess)
+        assertTrue(unauthorizedWl.entries.isEmpty())
+
+        // After acceptInvite succeeds, owner-b is granted co-owner access
+        assertEquals(AcceptInviteResult.Accepted, repo.acceptInvite(lotId, "site-b", "owner-b", now))
+        val accepted = repo.getLottery(lotId)!!
+        assertEquals(listOf("owner-a", "owner-b"), accepted.ownerIds)
+        assertTrue(accepted.isOwnedBy("owner-b"))
+    }
+
+    @Test
+    fun updateLottery_reinviteResetsReadAndShownOnDeviceWhileKeepingAlreadyPendingNoticeUntouched() = runBlocking {
+        val initialNow = 1_500L
+        val reinviteNow = 1_750L
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "site-a", ownerId = "owner-a", name = "Site A"),
+                Campsite(id = "site-b", ownerId = "owner-b", name = "Site B"),
+                Campsite(id = "site-c", ownerId = "owner-c", name = "Site C"),
+            ),
+        )
+        campsites.saveAvailability(AvailabilityCalendar("site-a", openNights = listOf("2027-07-01")))
+        campsites.saveAvailability(AvailabilityCalendar("site-b", openNights = listOf("2027-07-01")))
+        campsites.saveAvailability(AvailabilityCalendar("site-c", openNights = listOf("2027-07-01")))
+        val notifs = FakeNotificationRepository()
+        val repo = FakeLotteryRepository(notificationRepository = notifs, campsiteRepository = campsites)
+
+        val lotId = repo.addLottery(
+            Lottery(
+                ownerId = "owner-a",
+                campsiteIds = listOf("site-a"),
+                pendingCampsiteIds = listOf("site-b", "site-c"),
+                nightsOffered = listOf("2027-07-01"),
+                registrationStart = 1_000L,
+                registrationEnd = 2_000L,
+                bookingStart = 3_000L,
+                bookingEnd = 4_000L,
+            ),
+        )
+
+        // Already-pending site-c has its notice marked read & shown before save
+        val pendingNoticeId = NotificationService.lotteryInviteNoticeId(lotId, "site-c")
+        notifs.markRead(pendingNoticeId)
+        notifs.markShownOnDevice(pendingNoticeId)
+        val pendingNoticeBefore = notifs.getNotificationsFor("owner-c").single { it.id == pendingNoticeId }
+
+        // site-b accepts, gets marked shownOnDevice as well, then leaves the lottery
+        assertEquals(AcceptInviteResult.Accepted, repo.acceptInvite(lotId, "site-b", "owner-b", initialNow))
+        val siteBNoticeId = NotificationService.lotteryInviteNoticeId(lotId, "site-b")
+        notifs.markShownOnDevice(siteBNoticeId)
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            repo.removeCampsiteFromLottery(lotId, "site-b", "owner-b", initialNow),
+        )
+
+        // Creator saves an edit re-inviting site-b while keeping site-c already pending
+        val current = repo.getLottery(lotId)!!
+        assertEquals(
+            UpdateLotteryResult.Success,
+            repo.updateLottery(
+                current.copy(pendingCampsiteIds = listOf("site-b", "site-c")),
+                callerId = "owner-a",
+                now = reinviteNow,
+            ),
+        )
+
+        val reinviteNotice = notifs.getNotificationsFor("owner-b").single { it.id == siteBNoticeId }
+        assertFalse(reinviteNotice.read)
+        assertFalse(reinviteNotice.shownOnDevice)
+        assertEquals(reinviteNow, reinviteNotice.createdAt)
+
+        val pendingNoticeAfter = notifs.getNotificationsFor("owner-c").single { it.id == pendingNoticeId }
+        assertEquals(pendingNoticeBefore.createdAt, pendingNoticeAfter.createdAt)
+        assertTrue(pendingNoticeAfter.read)
+        assertTrue(pendingNoticeAfter.shownOnDevice)
+    }
+
+    @Test
+    fun fakeRepositories_rejectDeletingSitesAcrossCreateEditAndAccept_andNeverRestoreRevokedCreator() = runBlocking {
+        val now = 1_500L
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "site-a1", ownerId = "owner-a", name = "A1"),
+                Campsite(id = "site-a2", ownerId = "owner-a", name = "A2"),
+                Campsite(id = "site-b1", ownerId = "owner-b", name = "B1"),
+                Campsite(id = "site-b2", ownerId = "owner-b", name = "B2"),
+                Campsite(id = "site-b-del", ownerId = "owner-b", name = "B Del"),
+            ),
+        )
+        for (cid in listOf("site-a1", "site-a2", "site-b1", "site-b2", "site-b-del")) {
+            campsites.saveAvailability(AvailabilityCalendar(cid, openNights = listOf("2027-07-01")))
+        }
+        val notifs = FakeNotificationRepository()
+        val repo = FakeLotteryRepository(notificationRepository = notifs, campsiteRepository = campsites)
+
+        // Create with pending invite, then flag site-a2 as deleting before create/edit/accept
+        val lotId = repo.addLottery(
+            Lottery(
+                ownerId = "owner-a",
+                campsiteIds = listOf("site-a1"),
+                pendingCampsiteIds = listOf("site-b1", "site-b2", "site-b-del"),
+                nightsOffered = listOf("2027-07-01"),
+                registrationStart = 1_000L,
+                registrationEnd = 2_000L,
+                bookingStart = 3_000L,
+                bookingEnd = 4_000L,
+            ),
+        )
+        assertEquals(AcceptInviteResult.Accepted, repo.acceptInvite(lotId, "site-b1", "owner-b", now))
+        assertEquals(AcceptInviteResult.Accepted, repo.acceptInvite(lotId, "site-b2", "owner-b", now))
+
+        campsites.markCampsiteDeleting("site-a2")
+        campsites.markCampsiteDeleting("site-b-del")
+
+        // Create without invites rejects deleting campsite
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                repo.addLottery(
+                    Lottery(
+                        ownerId = "owner-a",
+                        campsiteIds = listOf("site-a2"),
+                        nightsOffered = listOf("2027-07-01"),
+                        registrationStart = 1_000L,
+                        registrationEnd = 2_000L,
+                        bookingStart = 3_000L,
+                        bookingEnd = 4_000L,
+                    ),
+                )
+            }
+        }
+        // Create with invites rejects deleting invited campsite
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                repo.addLottery(
+                    Lottery(
+                        ownerId = "owner-a",
+                        campsiteIds = listOf("site-a1"),
+                        pendingCampsiteIds = listOf("site-b-del"),
+                        nightsOffered = listOf("2027-07-01"),
+                        registrationStart = 1_000L,
+                        registrationEnd = 2_000L,
+                        bookingStart = 3_000L,
+                        bookingEnd = 4_000L,
+                    ),
+                )
+            }
+        }
+
+        // An existing invite must be rejected while deletion is in progress.
+        assertTrue(repo.acceptInvite(lotId, "site-b-del", "owner-b", now) is AcceptInviteResult.Error)
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            repo.removeCampsiteFromLottery(lotId, "site-b-del", "owner-b", now, enforceEditable = false),
+        )
+        val current = repo.getLottery(lotId)!!
+        // Edit rejects attaching deleting creator site or inviting deleting foreign site
+        assertTrue(
+            repo.updateLottery(
+                current.copy(campsiteIds = listOf("site-a1", "site-a2")),
+                callerId = "owner-a",
+                now = now,
+            ) is UpdateLotteryResult.Error,
+        )
+        assertTrue(
+            repo.updateLottery(
+                current.copy(pendingCampsiteIds = listOf("site-b-del")),
+                callerId = "owner-a",
+                now = now,
+            ) is UpdateLotteryResult.Error,
+        )
+        // Revoke creator access on lotId; verify co-owner removeCampsiteFromLottery never restores creator
+        repo.revokeCreatorAccess(lotId, "owner-a")
+        val revoked = repo.getLottery(lotId)!!
+        assertTrue(revoked.creatorRevoked)
+        assertEquals("owner-a", revoked.ownerId)
+        assertEquals(listOf("owner-b"), revoked.ownerIds)
+        assertFalse(revoked.hasCreatorAccess("owner-a"))
+        assertFalse(revoked.isOwnedBy("owner-a"))
+        assertFalse(repo.closeRegistration(lotId, now, callerId = "owner-a"))
+        assertTrue(
+            repo.updateLottery(revoked.copy(winnersCount = 3), callerId = "owner-a", now = now)
+                is UpdateLotteryResult.Error,
+        )
+
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            repo.removeCampsiteFromLottery(lotId, "site-b2", "owner-b", now),
+        )
+        val afterCoOwnerEdit = repo.getLottery(lotId)!!
+        assertEquals(listOf("owner-b"), afterCoOwnerEdit.ownerIds)
+        assertTrue(afterCoOwnerEdit.creatorRevoked)
+        assertFalse(afterCoOwnerEdit.isOwnedBy("owner-a"))
     }
 }

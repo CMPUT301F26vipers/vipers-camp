@@ -58,9 +58,14 @@ class FakeCampsiteRepository(
         )
     }
 
+    override suspend fun markCampsiteDeleting(id: String) {
+        val saved = campsites[id] ?: return
+        campsites[id] = saved.copy(deleting = true)
+    }
+
     override suspend fun removeCampsite(id: String) {
         val saved = campsites[id] ?: return
-        campsites[id] = saved.copy(removed = true)
+        campsites[id] = saved.copy(removed = true, deleting = false)
     }
 
     override suspend fun getCampsitesByOwner(ownerId: String): List<Campsite> =

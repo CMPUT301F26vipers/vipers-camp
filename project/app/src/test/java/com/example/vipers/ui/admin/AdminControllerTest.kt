@@ -2447,4 +2447,51 @@ class AdminControllerTest {
         assertTrue(viewModel.profiles.isEmpty())
         assertTrue(viewModel.campsites.isEmpty())
     }
+
+    @Test
+    fun fetchRemoveOwner_retryInFreshControllerAfterCampsitesDetached_revokesSurvivingLottery() = runBlocking {
+        val owner = UserProfile(id = "owner-1", name = "Priya")
+        val coOwner = UserProfile(id = "owner-2", name = "Dan")
+        val removedOwnSite = Campsite(id = "c1", ownerId = "owner-1", name = "Priya Camp", removed = true)
+        val remainingCoSite = Campsite(id = "c2", ownerId = "owner-2", name = "Dan Camp")
+        val survivingDrawn = Lottery(
+            id = "drawn-shared",
+            ownerId = "owner-1",
+            ownerIds = listOf("owner-1", "owner-2"),
+            campsiteIds = listOf("c2"),
+            drawnAt = 1_808_000_000_000L,
+        )
+        val profileRepo = FakeProfileRepository(listOf(owner, coOwner))
+        val campsiteRepo = FakeCampsiteRepository(listOf(removedOwnSite, remainingCoSite))
+        val lotteryRepo = FakeLotteryRepository(
+            initialLotteries = listOf(survivingDrawn),
+            campsiteRepository = campsiteRepo,
+        )
+        val deletionService = createDeletionService(
+            profileRepo = profileRepo,
+            campsiteRepo = campsiteRepo,
+            lotteryRepo = lotteryRepo,
+        )
+
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = profileRepo,
+            deletionService = deletionService,
+            currentUserId = "admin-1",
+            lotteryRepository = lotteryRepo,
+        )
+
+        viewModel.fetchRemoveOwner(
+            owner,
+            reason = "Policy violation",
+            now = 1_809_000_000_000L,
+            today = LocalDate.of(2027, 4, 29),
+        )
+
+        assertTrue(viewModel.removeOwnerSuccess)
+        assertNull(profileRepo.getProfile("owner-1"))
+        val updatedLottery = lotteryRepo.getLottery("drawn-shared")!!
+        assertTrue(updatedLottery.creatorRevoked)
+        assertEquals(listOf("owner-2"), updatedLottery.ownerIds)
+    }
 }

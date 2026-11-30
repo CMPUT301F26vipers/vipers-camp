@@ -91,6 +91,10 @@ class CampsiteDetailsController(
     var userEntry by mutableStateOf<LotteryEntry?>(null)
         private set
 
+    /** Additional open lotteries covering this campsite aside from [activeLottery], earliest closing first. */
+    var otherOpenLotteries by mutableStateOf<List<Lottery>>(emptyList())
+        private set
+
     /** The ratings for this campsite (US 03.09.01). */
     var ratings by mutableStateOf<List<CampsiteRatingItem>>(emptyList())
         private set
@@ -132,7 +136,6 @@ class CampsiteDetailsController(
             isRemovingRating = false
         }
     }
-
     /** The reviews for this campsite, newest first (mockup E05, US 01.13.02). */
     var reviews by mutableStateOf<List<CampsiteReviewItem>>(emptyList())
         private set
@@ -202,10 +205,10 @@ class CampsiteDetailsController(
             return count >= capacity
         }
 
-    /** True if the current user is the owner who created this campsite or active lottery. */
+    /** True if the current user owns this campsite or is a participating owner of its active lottery. */
     val isOwner: Boolean
         get() = currentUserId.isNotBlank() &&
-            (campsite?.ownerId == currentUserId || activeLottery?.ownerId == currentUserId)
+            (campsite?.ownerId == currentUserId || activeLottery?.isOwnedBy(currentUserId) == true)
 
     /** True if the entrant is eligible to join the active lottery. */
     val canJoin: Boolean
@@ -242,6 +245,9 @@ class CampsiteDetailsController(
             } else {
                 lotteryRepository.getLotteriesForCampsite(campsiteId).filter { !it.removed }
             }
+            val openLotteries = candidateLotteries
+                .filter { it.canEntrantJoin(now) }
+                .sortedBy { it.registrationEnd }
 
             // Prioritize an existing valid winning entry whose booking period is still active
             val activeWin = if (currentUserId.isNotBlank()) {
@@ -266,9 +272,7 @@ class CampsiteDetailsController(
                 activeLottery = activeWin.first
                 userEntry = activeWin.second
             } else {
-                val active = candidateLotteries
-                    .filter { it.canEntrantJoin(now) }
-                    .minByOrNull { it.registrationEnd }
+                val active = openLotteries.firstOrNull()
 
                 if (active != null) {
                     activeLottery = active
@@ -300,6 +304,7 @@ class CampsiteDetailsController(
                     userEntry = drawnWithEntry?.second
                 }
             }
+            otherOpenLotteries = openLotteries.filter { it.id != activeLottery?.id }
             campsite = found
 
             // Load ratings and reviews for this campsite (US 01.13.02, US 03.09.01)

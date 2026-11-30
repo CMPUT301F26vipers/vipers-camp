@@ -15,14 +15,20 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.vipers.CampApp
+import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
+import com.example.vipers.domain.model.NotificationType
 import com.example.vipers.domain.model.validateJoinLottery
+import com.example.vipers.domain.repository.AcceptInviteResult
 import com.example.vipers.domain.repository.CampsiteRepository
 import com.example.vipers.domain.repository.JoinWaitingListResult
 import com.example.vipers.domain.repository.LotteryRepository
+import com.example.vipers.domain.repository.NotificationRepository
 import com.example.vipers.domain.repository.ProfileRepository
+import com.example.vipers.domain.repository.RemoveCampsiteFromLotteryResult
+import com.example.vipers.domain.service.NotificationService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -35,6 +41,7 @@ import kotlinx.coroutines.launch
  * @param currentUserId Device ID of the current user (entrant or owner).
  * @param campsiteRepository Optional repository to fetch campsite occupancy.
  * @param lotteryDrawer Optional drawer service to trigger or verify lottery draw.
+ * @param notificationRepository Optional repository to validate persisted lottery invite notices.
  */
 class LotteryDetailsController(
     private val lotteryRepository: LotteryRepository,
@@ -43,6 +50,7 @@ class LotteryDetailsController(
     private val currentUserId: String = "",
     private val campsiteRepository: CampsiteRepository? = null,
     private val lotteryDrawer: LotteryDrawer? = null,
+    private val notificationRepository: NotificationRepository? = null,
 ) : ViewModel() {
 
     var lottery by mutableStateOf<Lottery?>(null)
@@ -60,6 +68,23 @@ class LotteryDetailsController(
     var maxOccupancy by mutableStateOf<Int?>(null)
         private set
     var activeCampsiteCount by mutableStateOf<Int?>(null)
+        private set
+    var activeCampsites by mutableStateOf<List<Campsite>>(emptyList())
+        private set
+    var pendingInvitedCampsites by mutableStateOf<List<Campsite>>(emptyList())
+        private set
+
+    var acceptingCampsiteId by mutableStateOf<String?>(null)
+        private set
+    var inviteMessage by mutableStateOf<String?>(null)
+        private set
+    var inviteError by mutableStateOf<String?>(null)
+        private set
+    var removingCampsiteId by mutableStateOf<String?>(null)
+        private set
+    var campsiteActionMessage by mutableStateOf<String?>(null)
+        private set
+    var campsiteActionError by mutableStateOf<String?>(null)
         private set
 
     var userEntry by mutableStateOf<LotteryEntry?>(null)
@@ -100,13 +125,122 @@ class LotteryDetailsController(
             return waitingEntries.size >= capacity
         }
 
-    /** True if the current user is the owner who created this lottery. */
-    val isOwner: Boolean
-        get() = currentUserId.isNotBlank() && lottery?.ownerId == currentUserId
+    /** True if the current user holds active creator access for this lottery. */
+    val isCreator: Boolean
+        get() = currentUserId.isNotBlank() && lottery?.hasCreatorAccess(currentUserId) == true
 
-    /** True if the current user owns this lottery and can draw it at [now] (US 02.05.01b). */
+    /** True if the current user participates as the creator or an accepted co-owner of this lottery. */
+    val isOwner: Boolean
+        get() = currentUserId.isNotBlank() && lottery?.isOwnedBy(currentUserId) == true
+
+    /** True if the current user created this lottery (and still has access) and can draw it at [now] (US 02.05.01b). */
     fun canDraw(now: Long = System.currentTimeMillis()): Boolean =
-        isOwner && lottery?.canOwnerDraw(now) == true
+        isCreator && lottery?.canOwnerDraw(now) == true
+
+    /** True if the current user owns [site] and can remove it from this lottery at [now]. */
+    fun canRemoveCampsite(site: Campsite, now: Long = System.currentTimeMillis()): Boolean {
+        val currentLottery = lottery ?: return false
+        if (currentUserId.isBlank() || site.ownerId != currentUserId || !currentLottery.isOwnedBy(currentUserId)) {
+            return false
+        }
+        if (site.id !in currentLottery.campsiteIds) return false
+        if (currentLottery.editBlockedReason(now) != null) return false
+        if (currentLottery.hasCreatorAccess(currentUserId)) {
+            return activeCampsites.any {
+                it.ownerId == currentLottery.ownerId && it.id != site.id && !it.removed && !it.deleting
+            }
+        }
+        return true
+    }
+
+    /** Accepts a pending invite for [campsiteId] in the background. */
+    fun acceptInvite(campsiteId: String) {
+        viewModelScope.launch { performAcceptInvite(campsiteId) }
+    }
+
+    /** Executes pending invite acceptance for [campsiteId] and refreshes lottery details on success. */
+    suspend fun performAcceptInvite(
+        campsiteId: String,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (currentUserId.isBlank()) {
+            inviteError = "User ID is required to accept an invite."
+            return false
+        }
+        if (acceptingCampsiteId != null || removingCampsiteId != null) return false
+        acceptingCampsiteId = campsiteId
+        inviteMessage = null
+        inviteError = null
+        campsiteActionMessage = null
+        campsiteActionError = null
+        return try {
+            when (val res = lotteryRepository.acceptInvite(lotteryId, campsiteId, currentUserId, now)) {
+                is AcceptInviteResult.Accepted -> {
+                    fetchData()
+                    inviteMessage = "Campsite added to this lottery."
+                    true
+                }
+                is AcceptInviteResult.AlreadyAccepted -> {
+                    fetchData()
+                    inviteMessage = "Campsite is already part of this lottery."
+                    true
+                }
+                is AcceptInviteResult.Error -> {
+                    inviteError = res.message
+                    false
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            inviteError = "Couldn't accept the invite. Please try again."
+            false
+        } finally {
+            acceptingCampsiteId = null
+        }
+    }
+
+    /** Removes the current user's own campsite [campsiteId] from this lottery in the background. */
+    fun removeOwnCampsite(campsiteId: String) {
+        viewModelScope.launch { performRemoveOwnCampsite(campsiteId) }
+    }
+
+    /** Executes removing [campsiteId] from this lottery and refreshes details on success. */
+    suspend fun performRemoveOwnCampsite(
+        campsiteId: String,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (currentUserId.isBlank()) {
+            campsiteActionError = "User ID is required to remove a campsite."
+            return false
+        }
+        if (removingCampsiteId != null || acceptingCampsiteId != null) return false
+        removingCampsiteId = campsiteId
+        campsiteActionMessage = null
+        campsiteActionError = null
+        inviteMessage = null
+        inviteError = null
+        return try {
+            when (val res = lotteryRepository.removeCampsiteFromLottery(lotteryId, campsiteId, currentUserId, now)) {
+                is RemoveCampsiteFromLotteryResult.Removed -> {
+                    fetchData()
+                    campsiteActionMessage = "Campsite removed from this lottery."
+                    true
+                }
+                is RemoveCampsiteFromLotteryResult.Error -> {
+                    campsiteActionError = res.message
+                    false
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            campsiteActionError = "Couldn't remove the campsite. Please try again."
+            false
+        } finally {
+            removingCampsiteId = null
+        }
+    }
 
     /** Runs the owner's Draw now in the background (US 02.05.01b). */
     fun drawNow() {
@@ -126,7 +260,7 @@ class LotteryDetailsController(
         drawMessage = null
         drawFailed = false
         val result = try {
-            drawer.drawNow(lotteryId, now)
+            drawer.drawNow(lotteryId, now, callerId = currentUserId)
         } catch (e: CancellationException) {
             isDrawing = false
             throw e
@@ -177,6 +311,8 @@ class LotteryDetailsController(
                 userEntry = null
                 maxOccupancy = null
                 activeCampsiteCount = null
+                activeCampsites = emptyList()
+                pendingInvitedCampsites = emptyList()
                 userNames = emptyMap()
                 return
             }
@@ -190,9 +326,11 @@ class LotteryDetailsController(
                 userEntry = lotteryRepository.getEntry(lotteryId, currentUserId)
             }
 
-            val activeCampsites = resolveActiveCampsites(loadedLottery)
-            activeCampsiteCount = activeCampsites?.size
-            maxOccupancy = activeCampsites?.maxOfOrNull { it.maxOccupancy }
+            val resolvedActive = resolveActiveCampsites(loadedLottery)
+            activeCampsites = resolvedActive ?: emptyList()
+            activeCampsiteCount = resolvedActive?.size
+            maxOccupancy = resolvedActive?.maxOfOrNull { it.maxOccupancy }
+            pendingInvitedCampsites = resolvePendingInvitedCampsites(loadedLottery)
 
             val names = mutableMapOf<String, String>()
             val displayEntries = if (loadedLottery?.drawnAt != null) all else entries
@@ -259,7 +397,7 @@ class LotteryDetailsController(
         }
         lottery = currentLottery
 
-        if (currentLottery.ownerId == currentUserId) {
+        if (currentLottery.isOwnedBy(currentUserId)) {
             isJoining = false
             actionError = "Owners cannot join their own lottery."
             joinSuccess = false
@@ -456,6 +594,48 @@ class LotteryDetailsController(
         return active
     }
 
+    /**
+     * Resolves active pending-invited campsites whose deterministic [NotificationType.LOTTERY_INVITE]
+     * notice exists for [currentUserId] and whose campsite ownership still belongs to [currentUserId].
+     */
+    private suspend fun resolvePendingInvitedCampsites(loadedLottery: Lottery): List<Campsite> {
+        if (currentUserId.isBlank() || loadedLottery.pendingCampsiteIds.isEmpty()) {
+            return emptyList()
+        }
+        val campRepo = campsiteRepository ?: return emptyList()
+        val notifRepo = notificationRepository ?: return emptyList()
+        val notifications = try {
+            notifRepo.getNotificationsFor(currentUserId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val invited = mutableListOf<Campsite>()
+        for (cid in loadedLottery.pendingCampsiteIds.distinct()) {
+            val expectedNoticeId = NotificationService.lotteryInviteNoticeId(loadedLottery.id, cid)
+            val hasPersistedInvite = notifications.any { notice ->
+                notice.id == expectedNoticeId &&
+                    notice.type == NotificationType.LOTTERY_INVITE &&
+                    notice.recipientId == currentUserId &&
+                    notice.lotteryId == loadedLottery.id &&
+                    notice.campsiteId == cid
+            }
+            if (!hasPersistedInvite) continue
+            val site = try {
+                campRepo.getCampsite(cid)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (!site.removed && !site.deleting && site.ownerId == currentUserId) {
+                invited.add(site)
+            }
+        }
+        return invited
+    }
+
     companion object {
         fun factory(lotteryId: String) = viewModelFactory {
             initializer {
@@ -467,6 +647,7 @@ class LotteryDetailsController(
                     currentUserId = app.container.deviceId,
                     campsiteRepository = app.container.campsiteRepository,
                     lotteryDrawer = app.container.lotteryDrawer,
+                    notificationRepository = app.container.notificationRepository,
                 )
             }
         }

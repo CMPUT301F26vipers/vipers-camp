@@ -6,16 +6,21 @@
  */
 package com.example.vipers.ui.lottery
 
+import com.example.vipers.data.fake.FakeCampsiteRepository
 import com.example.vipers.data.fake.FakeLotteryRepository
 import com.example.vipers.data.fake.FakeProfileRepository
+import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.ProfileRepository
+import com.example.vipers.domain.repository.RemoveCampsiteFromLotteryResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -68,8 +73,11 @@ class WaitingListControllerTest {
             status = status,
         )
 
-    private fun controllerFor(repo: LotteryRepository, names: ProfileRepository = profiles) =
-        WaitingListController(repo, names, lotteryId)
+    private fun controllerFor(
+        repo: LotteryRepository,
+        names: ProfileRepository = profiles,
+        currentUserId: String = "owner-priya",
+    ) = WaitingListController(repo, names, lotteryId, currentUserId)
 
     @Before
     fun setUp() {
@@ -263,5 +271,208 @@ class WaitingListControllerTest {
 
         assertFalse(controller.loading)
         assertEquals("Couldn't load the waiting list. Please try again.", controller.error)
+    }
+
+    @Test
+    fun watch_acceptedCoOwner_seesEntrantsNamesAndHasAccess() = runTest {
+        val shared = lottery.copy(
+            ownerIds = listOf("owner-priya", "co-owner-dan"),
+            campsiteIds = listOf("hinton", "dans-site"),
+        )
+        val repo = FakeLotteryRepository(
+            listOf(shared),
+            listOf(entry("sam", joinedAt = 1_000, groupSize = 2)),
+        )
+        val controller = controllerFor(repo, currentUserId = "co-owner-dan")
+
+        assertFalse(controller.loading)
+        assertNull(controller.error)
+        assertTrue(controller.hasAccess)
+        assertEquals(listOf("sam"), controller.entries.map { it.userId })
+        assertEquals("Sam Patel", controller.names["sam"])
+    }
+
+    @Test
+    fun watch_nonOwnerOrFormerCoOwner_rejectsBeforeObservingEntriesOrResolvingNames() = runTest {
+        val shared = lottery.copy(
+            ownerIds = listOf("owner-priya"),
+            campsiteIds = listOf("hinton"),
+        )
+        val backing = FakeLotteryRepository(
+            listOf(shared),
+            listOf(entry("sam", joinedAt = 1_000, groupSize = 2)),
+        )
+        var observeCalls = 0
+        var nameLookupCalls = 0
+        val trackingRepo = object : LotteryRepository by backing {
+            override fun observeEntries(lotteryId: String): Flow<List<LotteryEntry>> {
+                observeCalls++
+                return backing.observeEntries(lotteryId)
+            }
+        }
+        val trackingProfiles = object : ProfileRepository by profiles {
+            override suspend fun getDisplayName(id: String): String {
+                nameLookupCalls++
+                return profiles.getDisplayName(id)
+            }
+        }
+
+        val controller = controllerFor(trackingRepo, trackingProfiles, currentUserId = "former-co-owner")
+
+        assertFalse(controller.loading)
+        assertFalse(controller.hasAccess)
+        assertNull(controller.lottery)
+        assertTrue(controller.entries.isEmpty())
+        assertTrue(controller.names.isEmpty())
+        assertEquals("You do not have permission to view this waiting list.", controller.error)
+        assertEquals(0, observeCalls)
+        assertEquals(0, nameLookupCalls)
+    }
+
+    @Test
+    fun reload_afterCoOwnerLosesOwnership_clearsEntriesNamesAndStopsListening() = runTest {
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "hinton", ownerId = "owner-priya", name = "Hinton"),
+                Campsite(id = "dans-site", ownerId = "co-owner-dan", name = "Dan's Site"),
+            ),
+        )
+        val shared = lottery.copy(
+            ownerIds = listOf("owner-priya", "co-owner-dan"),
+            campsiteIds = listOf("hinton", "dans-site"),
+        )
+        val repo = FakeLotteryRepository(
+            initialLotteries = listOf(shared),
+            initialEntries = listOf(entry("sam", joinedAt = 1_000)),
+            campsiteRepository = campsites,
+        )
+
+        val controller = controllerFor(repo, currentUserId = "co-owner-dan")
+        assertTrue(controller.hasAccess)
+        assertEquals(listOf("sam"), controller.entries.map { it.userId })
+        assertEquals("Sam Patel", controller.names["sam"])
+
+        // Co-owner loses access when their last campsite leaves the lottery
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            repo.removeCampsiteFromLottery(lotteryId, "dans-site", "co-owner-dan", now = duringRegistration),
+        )
+
+        controller.reload()
+
+        assertFalse(controller.hasAccess)
+        assertNull(controller.lottery)
+        assertTrue(controller.entries.isEmpty())
+        assertTrue(controller.names.isEmpty())
+        assertEquals("You do not have permission to view this waiting list.", controller.error)
+
+        // Subsequent entrant join must not repopulate the cleared waiting list
+        repo.joinWaitingList(entry("liam", joinedAt = 5_000), now = duringRegistration)
+        assertTrue(controller.entries.isEmpty())
+        assertTrue(controller.names.isEmpty())
+    }
+
+    @Test
+    fun watch_whenCoOwnerOwnershipRevokedWhileOpen_cancelsEntriesAndClearsWithoutRestartingOnJoin() = runTest {
+        val campsites = FakeCampsiteRepository(
+            listOf(
+                Campsite(id = "hinton", ownerId = "owner-priya", name = "Hinton"),
+                Campsite(id = "dans-site", ownerId = "co-owner-dan", name = "Dan's Site"),
+            ),
+        )
+        val shared = lottery.copy(
+            ownerIds = listOf("owner-priya", "co-owner-dan"),
+            campsiteIds = listOf("hinton", "dans-site"),
+        )
+        val backing = FakeLotteryRepository(
+            initialLotteries = listOf(shared),
+            initialEntries = listOf(entry("sam", joinedAt = 1_000)),
+            campsiteRepository = campsites,
+        )
+        var observeEntriesCalls = 0
+        var entriesSubscriptionCancelled = false
+        var nameLookupCallsForAisha = 0
+        val trackingRepo = object : LotteryRepository by backing {
+            override fun observeEntries(lotteryId: String): Flow<List<LotteryEntry>> {
+                observeEntriesCalls++
+                return backing.observeEntries(lotteryId).onCompletion {
+                    entriesSubscriptionCancelled = true
+                }
+            }
+        }
+        val trackingProfiles = object : ProfileRepository by profiles {
+            override suspend fun getDisplayName(id: String): String {
+                if (id == "aisha") nameLookupCallsForAisha++
+                return profiles.getDisplayName(id)
+            }
+        }
+
+        val controller = controllerFor(trackingRepo, trackingProfiles, currentUserId = "co-owner-dan")
+        assertTrue(controller.hasAccess)
+        assertEquals(listOf("sam"), controller.entries.map { it.userId })
+        assertEquals("Sam Patel", controller.names["sam"])
+        assertEquals(1, observeEntriesCalls)
+
+        // Ordinary entrant join updates the lottery doc but must NOT restart observeEntries
+        backing.joinWaitingList(entry("liam", joinedAt = 2_000), now = duringRegistration)
+        assertEquals(listOf("sam", "liam"), controller.entries.map { it.userId })
+        assertEquals("Liam Chen", controller.names["liam"])
+        assertEquals(1, observeEntriesCalls)
+        assertFalse(entriesSubscriptionCancelled)
+
+        // Ownership revoked while screen stays open, without reloading or modifying any entry
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            backing.removeCampsiteFromLottery(lotteryId, "dans-site", "co-owner-dan", now = duringRegistration),
+        )
+
+        assertTrue(entriesSubscriptionCancelled)
+        assertFalse(controller.hasAccess)
+        assertNull(controller.lottery)
+        assertTrue(controller.entries.isEmpty())
+        assertTrue(controller.names.isEmpty())
+        assertEquals("You do not have permission to view this waiting list.", controller.error)
+
+        // Subsequent entrant join must not repopulate the list or resolve entrant names
+        backing.joinWaitingList(entry("aisha", joinedAt = 3_000), now = duringRegistration)
+        assertTrue(controller.entries.isEmpty())
+        assertTrue(controller.names.isEmpty())
+        assertEquals(0, nameLookupCallsForAisha)
+    }
+
+    @Test
+    fun watch_whenCreatorAccessRevokedWhileOpen_revokesCreatorWhileCoOwnerRetainsAccess() = runTest {
+        val shared = lottery.copy(
+            ownerIds = listOf("owner-priya", "co-owner-dan"),
+            campsiteIds = listOf("hinton", "dans-site"),
+            drawnAt = 1_806_650_000_000L,
+        )
+        val backing = FakeLotteryRepository(
+            initialLotteries = listOf(shared),
+            initialEntries = listOf(entry("sam", joinedAt = 1_000, status = EntryStatus.WON)),
+        )
+        var creatorSubscriptionsCancelled = false
+        val trackingRepo = object : LotteryRepository by backing {
+            override fun observeEntries(lotteryId: String): Flow<List<LotteryEntry>> =
+                backing.observeEntries(lotteryId).onCompletion {
+                    creatorSubscriptionsCancelled = true
+                }
+        }
+        val creatorController = controllerFor(trackingRepo, currentUserId = "owner-priya")
+        val coOwnerController = controllerFor(backing, currentUserId = "co-owner-dan")
+        assertTrue(creatorController.hasAccess)
+        assertTrue(coOwnerController.hasAccess)
+
+        backing.revokeCreatorAccess(lotteryId, "owner-priya")
+
+        assertTrue(creatorSubscriptionsCancelled)
+        assertFalse(creatorController.hasAccess)
+        assertNull(creatorController.lottery)
+        assertTrue(creatorController.entries.isEmpty())
+        assertEquals("You do not have permission to view this waiting list.", creatorController.error)
+
+        assertTrue(coOwnerController.hasAccess)
+        assertEquals(listOf("sam"), coOwnerController.entries.map { it.userId })
+        assertEquals("Sam Patel", coOwnerController.names["sam"])
     }
 }

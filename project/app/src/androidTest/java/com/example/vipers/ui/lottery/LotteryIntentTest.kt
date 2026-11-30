@@ -944,7 +944,7 @@ class LotteryIntentTest {
             bookingStart = now + 120_000,
             bookingEnd = now + 240_000,
         )
-        runBlocking { lotteryRepository.addLottery(lottery) }
+        runBlocking { lotteryRepository.seedLottery(lottery) }
 
         // Start directly with LotteryFormScreen in edit mode for this lottery
         composeRule.setContent {
@@ -1083,7 +1083,8 @@ class LotteryIntentTest {
         composeRule.onNodeWithTag("campsite_checkbox_c-123").assertIsOn()
         composeRule.onNodeWithTag("campsite_checkbox_c-2").performScrollTo().assertIsOff()
         composeRule.onAllNodesWithText("Closed Spot").assertCountEquals(0)
-        composeRule.onAllNodesWithText("Foreign Spot").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("campsite_checkbox_c-foreign").assertCountEquals(0)
+        composeRule.onNodeWithTag("invite_campsite_checkbox_c-foreign").performScrollTo().assertIsOff()
 
         composeRule.onNodeWithTag("campsite_checkbox_c-2").performScrollTo().performClick()
         composeRule.waitUntil(5_000) {
@@ -1126,7 +1127,8 @@ class LotteryIntentTest {
     fun editLottery_withIneligibleStoredCampsite_requiresConfirmationAndSavesUpdatedMembership() {
         val now = System.currentTimeMillis()
         val futureNight = runBlocking { campsiteRepository.getAvailability("c-123").openNights.single() }
-        val lotteryId = runBlocking {
+        val lotteryId = "lottery-legacy"
+        runBlocking {
             campsiteRepository.addCampsite(Campsite(id = "c-2", ownerId = ownerId, name = "Jasper Spot"))
             campsiteRepository.saveAvailability(
                 AvailabilityCalendar(campsiteId = "c-2", openNights = listOf(futureNight)),
@@ -1137,8 +1139,9 @@ class LotteryIntentTest {
             campsiteRepository.addCampsite(
                 Campsite(id = "c-foreign", ownerId = "other-owner", name = "Hidden Foreign Spot"),
             )
-            lotteryRepository.addLottery(
+            lotteryRepository.seedLottery(
                 Lottery(
+                    id = lotteryId,
                     ownerId = ownerId,
                     campsiteIds = listOf("c-123", "c-removed", "c-foreign"),
                     nightsOffered = listOf(futureNight),
@@ -1163,7 +1166,9 @@ class LotteryIntentTest {
         }
         composeRule.onNodeWithTag("ineligible_campsites_banner").assertIsDisplayed()
         composeRule.onAllNodesWithText("Removed Spot").assertCountEquals(0)
-        composeRule.onAllNodesWithText("Hidden Foreign Spot").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("campsite_checkbox_c-foreign").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("co_owner_campsite_c-foreign").assertCountEquals(0)
+        composeRule.onNodeWithTag("invite_campsite_checkbox_c-foreign").performScrollTo().assertIsOff()
         composeRule.onNodeWithTag("campsite_checkbox_c-123").performScrollTo().assertIsOn()
         composeRule.onNodeWithTag("campsite_checkbox_c-2").performScrollTo().assertIsOff()
 

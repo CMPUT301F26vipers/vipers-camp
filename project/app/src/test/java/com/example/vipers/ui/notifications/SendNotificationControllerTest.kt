@@ -248,4 +248,38 @@ class SendNotificationControllerTest {
         assertEquals("Only the lottery's owner can send notifications.", controller.sendError)
         assertTrue(notifications.getNotificationsFor("sam").isEmpty())
     }
+
+    @Test
+    fun sendMessage_revokedCreatorDeniedBroadcast_whileCoOwnerSucceeds() = runTest {
+        val sharedDrawn = lottery.copy(
+            ownerIds = listOf("co-owner-dan"),
+            campsiteIds = listOf("dans-site"),
+            drawnAt = 1_806_650_000_000L,
+            creatorRevoked = true,
+        )
+        val sharedRepo = FakeLotteryRepository(
+            listOf(sharedDrawn),
+            listOf(entry("sam", 1, EntryStatus.WON)),
+        )
+        val service = NotificationService(notifications, FakeCampsiteRepository(), profiles, sharedRepo)
+
+        val creatorController = SendNotificationController(service, lotteryId, senderId = "owner-priya")
+        creatorController.onMessageChange("Important update")
+        creatorController.sendMessage(now = 900L)
+
+        assertNull(creatorController.sentCount)
+        assertEquals("Only the lottery's owner can send notifications.", creatorController.sendError)
+        assertTrue(notifications.getNotificationsFor("sam").isEmpty())
+
+        val coOwnerController = SendNotificationController(service, lotteryId, senderId = "co-owner-dan")
+        coOwnerController.onMessageChange("Co-owner check-in details")
+        coOwnerController.sendMessage(now = 950L)
+
+        assertEquals(1, coOwnerController.sentCount)
+        assertNull(coOwnerController.sendError)
+        assertEquals(
+            "Co-owner check-in details",
+            notifications.getNotificationsFor("sam").single().message,
+        )
+    }
 }

@@ -465,4 +465,36 @@ class ViewCampsiteDetailsTest {
         composeRule.onNodeWithTag("reserve_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Join Waiting List").assertDoesNotExist()
     }
+
+    @Test
+    fun otherOpenLotteries_allowsEntrantToOpenSharedLotteryWhenAnotherClosesEarlier() {
+        val early = openLottery.copy(
+            id = "early",
+            nightsDescription = "Early May weekend",
+            registrationStart = now - 2 * day,
+            registrationEnd = now + 2 * day,
+        )
+        val shared = openLottery.copy(
+            id = "shared",
+            ownerId = "owner-dan",
+            ownerIds = listOf("owner-dan", "owner-priya"),
+            campsiteIds = listOf("dans-site", "hinton"),
+            nightsDescription = "Shared June weekend",
+            registrationStart = now - day,
+            registrationEnd = now + 6 * day,
+        )
+        var openedLotteryId: String? = null
+        openScreen(
+            lotteries = listOf(shared, early),
+            onJoinClick = { openedLotteryId = it },
+        )
+
+        // Primary box still keeps the earliest-closing lottery
+        assertShown("Available: Early May weekend")
+        assertShown("Other open lotteries")
+        composeRule.onNodeWithTag("other_open_lottery_shared").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("other_open_lottery_shared").performClick()
+
+        assertEquals("shared", openedLotteryId)
+    }
 }

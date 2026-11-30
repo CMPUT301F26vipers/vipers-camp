@@ -53,7 +53,9 @@ package "Tab screens (own CRC cards)" {
   }
   class MyReservationsScreen <<Composable>>
   class MyCampsitesScreen <<Composable>>
-  class NotificationsScreen <<Composable>>
+  class NotificationsScreen <<Composable>> {
+    onOpenLottery
+  }
   class ProfileScreen <<Composable>>
   class AdminHomeScreen <<Composable>>
 }
@@ -69,8 +71,12 @@ package "Other screens (collaborators on the CRC cards)" {
   class CampsiteFormScreen <<Composable>>
   class OwnerCampsiteScreen <<Composable>>
   class AvailabilityScreen <<Composable>>
-  class LotteryFormScreen <<Composable>>
-  class LotteryDetailsScreen <<Composable>>
+  class LotteryFormScreen <<Composable>> {
+    invitePicker & readOnlyCoOwnerSites
+  }
+  class LotteryDetailsScreen <<Composable>> {
+    inviteCard & campsiteRemoval
+  }
   class WaitingListScreen <<Composable>>
   class SentScreen <<Composable>>
   class OwnerReservationsScreen <<Composable>>
@@ -162,6 +168,7 @@ MainActivity ..> GmsBarcodeScanner : scanQrCode() (Google code scanner)
 MainActivity ..> QrScanResult
 CampsiteDetailsScreen --> LotteryDetailsScreen : Join
 NotificationsScreen --> ReserveScreen : WON
+NotificationsScreen --> LotteryDetailsScreen : LOTTERY_INVITE
 NotificationsScreen --> ReservationDetailsScreen : reservation update
 NotificationsScreen --> CampsiteDetailsScreen
 NotificationsScreen --> MessagesScreen : NEW_MESSAGE

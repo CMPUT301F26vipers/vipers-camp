@@ -345,6 +345,50 @@ fun LotteryFormScreen(
                     }
 
                     Text("${controller.selectedCampsiteIds.size} campsite(s) selected")
+                    if (editing && controller.acceptedCoOwnerCampsites.isNotEmpty()) {
+                        Text(
+                            text = "Accepted Co-Owner Campsites",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        controller.acceptedCoOwnerCampsites.forEach { camp ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.testTag("co_owner_campsite_${camp.id}"),
+                            ) {
+                                Checkbox(
+                                    checked = true,
+                                    onCheckedChange = null,
+                                    enabled = false,
+                                )
+                                Text(text = "${camp.name} (Co-owner)")
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Invite Other Owners' Campsites (Optional)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (controller.invitableCampsites.isEmpty()) {
+                        Text("No other owners' campsites available to invite.")
+                    } else {
+                        controller.invitableCampsites.forEach { camp ->
+                            val alreadyPending = camp.id in controller.pendingInviteCampsiteIds
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = camp.id in controller.selectedInviteCampsiteIds,
+                                    onCheckedChange = { checked ->
+                                        controller.toggleInviteCampsite(camp.id, checked)
+                                    },
+                                    enabled = !isReadOnly && !alreadyPending,
+                                    modifier = Modifier.testTag("invite_campsite_checkbox_${camp.id}"),
+                                )
+                                Text(text = if (alreadyPending) "${camp.name} (Pending invite)" else camp.name)
+                            }
+                        }
+                    }
                     if (controller.loadingCampsiteCalendars) {
                         Text("Loading campsite availability...")
                     }

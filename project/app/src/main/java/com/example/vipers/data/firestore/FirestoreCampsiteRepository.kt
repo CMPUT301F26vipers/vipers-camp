@@ -55,11 +55,16 @@ class FirestoreCampsiteRepository(
         doc.update(campsite.toEditableFields())
     }
 
+    override suspend fun markCampsiteDeleting(id: String) {
+        val doc = collection.document(id)
+        if (!doc.get(Source.SERVER).await().exists()) return
+        doc.update("deleting", true).await()
+    }
+
     override suspend fun removeCampsite(id: String) {
         val doc = collection.document(id)
-        if (!doc.get().await().exists()) return
-        // Not awaited, for the same reason as addCampsite.
-        doc.update("removed", true)
+        if (!doc.get(Source.SERVER).await().exists()) return
+        doc.update(mapOf("removed" to true, "deleting" to false)).await()
     }
 
     override suspend fun getCampsitesByOwner(ownerId: String): List<Campsite> =
@@ -152,6 +157,7 @@ fun Campsite.toMap(): Map<String, Any?> = mapOf(
     "lng" to lng,
     "ratingSum" to ratingSum,
     "ratingCount" to ratingCount,
+    "deleting" to deleting,
     "removed" to removed,
 )
 
@@ -193,5 +199,6 @@ fun DocumentSnapshot.toCampsite(): Campsite = Campsite(
     lng = getDouble("lng"),
     ratingSum = getInt("ratingSum") ?: 0,
     ratingCount = getInt("ratingCount") ?: 0,
+    deleting = getBoolean("deleting") ?: false,
     removed = getBoolean("removed") ?: false,
 )

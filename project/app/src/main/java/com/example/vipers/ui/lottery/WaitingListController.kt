@@ -23,6 +23,9 @@ import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.ProfileRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 
 /**
@@ -31,11 +34,13 @@ import kotlinx.coroutines.launch
  * @param lotteryRepository Loads the lottery and listens to its entries.
  * @param profileRepository Looks up each entrant's current name.
  * @param lotteryId The lottery whose waiting list is shown.
+ * @param currentUserId Current device user ID used to enforce owner access.
  */
 class WaitingListController(
     private val lotteryRepository: LotteryRepository,
     private val profileRepository: ProfileRepository,
     private val lotteryId: String,
+    private val currentUserId: String = "",
 ) : ViewModel() {
 
     /** The lottery, for its limit and draw time; null until loaded or if it doesn't exist. */
@@ -58,6 +63,10 @@ class WaitingListController(
     var error by mutableStateOf<String?>(null)
         private set
 
+    /** True if the loaded lottery is currently owned by [currentUserId]. */
+    val hasAccess: Boolean
+        get() = currentUserId.isNotBlank() && lottery?.isOwnedBy(currentUserId) == true
+
     /** True once the draw has run, so each entrant's result is shown. */
     val isDrawn: Boolean
         get() = lottery?.drawnAt != null
@@ -69,39 +78,123 @@ class WaitingListController(
             return if (capacity != null) "${entries.size} of $capacity joined" else "${entries.size} joined"
         }
 
+    private var watchJob: Job? = null
+    private var watchGeneration: Long = 0L
+
     init {
-        viewModelScope.launch { watch() }
+        reload()
     }
 
     /**
-     * Loads the lottery, then updates [entries] and [names] every time its entries change.
-     * Runs until the screen closes. Unit tests can call it directly.
+     * Cancels any active waitlist listener and re-evaluates lottery ownership before subscribing.
+     * Called automatically when [WaitingListScreen] resumes.
+     */
+    fun reload() {
+        watchJob?.cancel()
+        watchGeneration++
+        watchJob = viewModelScope.launch { watch() }
+    }
+
+    /**
+     * Loads the lottery, verifies current ownership before subscribing or resolving names,
+     * then updates [entries] and [names] every time its entries change. Unit tests can call it directly.
      */
     suspend fun watch() {
+        val currentJob = currentCoroutineContext()[Job]
+        if (watchJob != null && watchJob != currentJob) {
+            watchJob?.cancel()
+            watchJob = null
+        }
+        val generation = ++watchGeneration
         loading = true
         error = null
         try {
             val found = lotteryRepository.getLottery(lotteryId)?.takeIf { !it.removed }
-            lottery = found
+            if (generation != watchGeneration) return
             if (found == null) {
+                lottery = null
                 entries = emptyList()
                 names = emptyMap()
                 error = "Lottery not found."
                 loading = false
                 return
             }
+            if (currentUserId.isBlank() || !found.isOwnedBy(currentUserId)) {
+                lottery = null
+                entries = emptyList()
+                names = emptyMap()
+                error = "You do not have permission to view this waiting list."
+                loading = false
+                return
+            }
+            lottery = found
+            coroutineScope {
+                var entriesJob: Job? = null
+                try {
+                    lotteryRepository.observeLottery(lotteryId).collect { observed ->
+                        if (generation != watchGeneration) {
+                            entriesJob?.cancel()
+                            entriesJob = null
+                            return@collect
+                        }
+                        val active = observed?.takeIf { !it.removed }
+                        if (active == null) {
+                            entriesJob?.cancel()
+                            entriesJob = null
+                            clearWithError("Lottery not found.")
+                            return@collect
+                        }
+                        if (currentUserId.isBlank() || !active.isOwnedBy(currentUserId)) {
+                            entriesJob?.cancel()
+                            entriesJob = null
+                            clearWithError("You do not have permission to view this waiting list.")
+                            return@collect
+                        }
+                        lottery = active
+                        error = null
+                        if (entriesJob == null || entriesJob?.isActive != true) {
+                            entriesJob = launch { observeAndApplyEntries(generation) }
+                        }
+                    }
+                } finally {
+                    entriesJob?.cancel()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (generation == watchGeneration) {
+                clearWithError("Couldn't load the waiting list. Please try again.")
+            }
+        }
+    }
+
+    private suspend fun observeAndApplyEntries(generation: Long) {
+        try {
             lotteryRepository.observeEntries(lotteryId).collect { all ->
+                if (generation != watchGeneration || !hasAccess) return@collect
                 val shown = all.filter { it.status != EntryStatus.REMOVED }.sortedBy { it.joinedAt }
-                names = names + lookUpNewNames(shown)
+                val updatedNames = names + lookUpNewNames(shown)
+                if (generation != watchGeneration || !hasAccess) return@collect
+                names = updatedNames
                 entries = shown
                 loading = false
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = "Couldn't load the waiting list. Please try again."
-            loading = false
+            if (generation == watchGeneration && hasAccess) {
+                clearWithError("Couldn't load the waiting list. Please try again.")
+            }
         }
+    }
+
+    private fun clearWithError(message: String) {
+        lottery = null
+        entries = emptyList()
+        names = emptyMap()
+        error = message
+        loading = false
     }
 
     /**
@@ -131,6 +224,7 @@ class WaitingListController(
                     lotteryRepository = app.container.lotteryRepository,
                     profileRepository = app.container.profileRepository,
                     lotteryId = lotteryId,
+                    currentUserId = app.container.deviceId,
                 )
             }
         }

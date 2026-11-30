@@ -14,8 +14,10 @@ import java.time.LocalDate
  * Period start and end times are milliseconds since 1970; nights are "yyyy-MM-dd" strings.
  *
  * @property id Firestore document ID.
- * @property ownerId Device ID of the owner who created it.
- * @property campsiteIds The campsites it covers.
+ * @property ownerId Device ID of the owner who created it (immutable).
+ * @property ownerIds Device IDs of participating owners (creator plus owners of accepted campsites).
+ * @property campsiteIds The accepted campsites it covers.
+ * @property pendingCampsiteIds Invited campsite IDs awaiting their owners' acceptance (US 02.04.08).
  * @property nightsOffered The concrete ISO "yyyy-MM-dd" nights winners can reserve.
  * @property nightsDescription Optional human-readable description (e.g. "May 2027 weekends").
  * @property registrationStart When entrants can start joining.
@@ -25,6 +27,8 @@ import java.time.LocalDate
  * @property winnersCount How many entrants the draw picks; at least 1.
  * @property waitlistCapacity Most entrants allowed to join, or null for no limit.
  * @property drawnAt When the draw ran, or null if it hasn't.
+ * @property creatorRevoked True once an admin removes the lottery's creator on a surviving lottery,
+ * revoking their creator and owner access while keeping [ownerId] as historical identity.
  * @property removed True once an admin removes it.
  * @property waitingUserIds Device IDs of entrants currently on the waiting list.
  * @property entriesVersion Counter incremented on waiting-list membership changes.
@@ -36,7 +40,9 @@ import java.time.LocalDate
 data class Lottery(
     val id: String = "",
     val ownerId: String = "",
+    val ownerIds: List<String> = emptyList(),
     val campsiteIds: List<String> = emptyList(),
+    val pendingCampsiteIds: List<String> = emptyList(),
     val nightsOffered: List<String> = emptyList(),
     val nightsDescription: String? = null,
     val registrationStart: Long = 0,
@@ -46,6 +52,7 @@ data class Lottery(
     val winnersCount: Int = 1,
     val waitlistCapacity: Int? = null,
     val drawnAt: Long? = null,
+    val creatorRevoked: Boolean = false,
     val removed: Boolean = false,
     val waitingUserIds: List<String> = emptyList(),
     val entriesVersion: Long = 0L,
@@ -54,6 +61,30 @@ data class Lottery(
     val participantCount: Int = 0,
     val winnerCount: Int = 0,
 ) {
+
+    /**
+     * Participating owner IDs for this lottery (US 02.04.08): includes [ownerId] unless
+     * [creatorRevoked] is true (falling back to [ownerId] for legacy records that predate
+     * [ownerIds]), plus distinct non-blank IDs in [ownerIds].
+     */
+    val effectiveOwnerIds: List<String>
+        get() = if (creatorRevoked) {
+            ownerIds.filter { it.isNotBlank() && it != ownerId }.distinct()
+        } else {
+            (listOf(ownerId) + ownerIds).filter { it.isNotBlank() }.distinct()
+        }
+
+    /** True if [userId] is a participating owner (creator unless revoked, or owner of an accepted campsite). */
+    fun isOwnedBy(userId: String): Boolean =
+        userId.isNotBlank() && userId in effectiveOwnerIds
+
+    /** True if [userId] is the immutable historical creator of this lottery. */
+    fun isCreatedBy(userId: String): Boolean =
+        userId.isNotBlank() && ownerId == userId
+
+    /** True if [userId] created this lottery and their creator access has not been revoked. */
+    fun hasCreatorAccess(userId: String): Boolean =
+        isCreatedBy(userId) && !creatorRevoked
 
     /**
      * The lottery's stage at time [now] (milliseconds since 1970), worked out from its
