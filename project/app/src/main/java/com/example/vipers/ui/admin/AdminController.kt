@@ -1,6 +1,7 @@
 /*
  * AdminController.kt
- * Loads campsites, user profiles, images, and owner-entrant message logs for admin browsing (US 03.04.01, US 03.05.01, US 03.06.01, US 03.12.01).
+ * Loads campsites, user profiles, images, and owner-entrant message logs for admin browsing,
+ * and removes campsites (US 03.01.01, US 03.04.01, US 03.05.01, US 03.06.01, US 03.12.01).
  * Known issues: none.
  */
 package com.example.vipers.ui.admin
@@ -24,8 +25,12 @@ import com.example.vipers.domain.repository.ImageRepository
 import com.example.vipers.domain.repository.MessageRepository
 import com.example.vipers.domain.repository.ProfileRepository
 import com.example.vipers.domain.repository.ReservationRepository
+import com.example.vipers.domain.service.DeletionService
+import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 
 /**
@@ -66,13 +71,14 @@ data class MessageLogConversation(
     }
 }
 
-/** Loads campsites, user profiles, images, and owner-entrant message logs for admin browsing. */
+/** Loads campsites, user profiles, images, and owner-entrant message logs for admin browsing, and removes campsites. */
 class AdminController(
     private val campsiteRepository: CampsiteRepository,
     private val profileRepository: ProfileRepository,
     private val imageRepository: ImageRepository? = null,
     private val messageRepository: MessageRepository? = null,
     private val reservationRepository: ReservationRepository? = null,
+    private val deletionService: DeletionService? = null,
 ) : ViewModel() {
 
     var campsites by mutableStateOf<List<Campsite>>(emptyList())
@@ -176,6 +182,31 @@ class AdminController(
     val conversationsError: String?
         get() = messageLogsError
 
+    /** Whether a campsite removal is currently in progress. */
+    var isRemoving by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent campsite removal succeeded. */
+    var removeSuccess by mutableStateOf(false)
+        private set
+
+    /** Whether the most recent campsite removal failed. */
+    var removeFailed by mutableStateOf(false)
+        private set
+
+    /** Error message if campsite removal failed, or null. */
+    var removeError by mutableStateOf<String?>(null)
+        private set
+
+    private var removeJob: Job? = null
+
+    /** Resets removal success and error state. */
+    fun clearRemovalState() {
+        removeSuccess = false
+        removeFailed = false
+        removeError = null
+    }
+
     init {
         loadCampsites()
     }
@@ -220,29 +251,95 @@ class AdminController(
             ?: "Photo"
     }
 
-    /** Loads all campsites that have not been removed, along with owner display names. */
+    /** Loads all campsites that have not been removed in the background. */
     fun loadCampsites() {
-        viewModelScope.launch {
-            isLoading = true
-            loadFailed = false
-            error = null
+        viewModelScope.launch { fetchCampsites() }
+    }
 
-            try {
-                val loadedCampsites = campsiteRepository.getAllCampsites()
-                val uniqueOwnerIds = loadedCampsites.map { it.ownerId }.distinct()
-                val namesMap = uniqueOwnerIds.associateWith { ownerId ->
-                    profileRepository.getDisplayName(ownerId)
-                }
-                ownerNames = namesMap
-                campsites = loadedCampsites
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                loadFailed = true
-                error = "Unable to load campsites."
-            } finally {
-                isLoading = false
+    /** Loads all campsites that have not been removed, along with owner display names. Can be called directly by unit tests. */
+    suspend fun fetchCampsites() {
+        isLoading = true
+        loadFailed = false
+        error = null
+
+        try {
+            val loadedCampsites = campsiteRepository.getAllCampsites()
+            val uniqueOwnerIds = loadedCampsites.map { it.ownerId }.distinct()
+            val namesMap = uniqueOwnerIds.associateWith { ownerId ->
+                profileRepository.getDisplayName(ownerId)
             }
+            ownerNames = namesMap
+            campsites = loadedCampsites
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            loadFailed = true
+            error = "Unable to load campsites."
+        } finally {
+            isLoading = false
+        }
+    }
+
+    /**
+     * Removes [campsite] using [DeletionService] in the background.
+     * Prevents duplicate removal requests while one is running.
+     */
+    fun removeCampsite(campsite: Campsite) {
+        if (isRemoving || removeJob?.isActive == true) return
+        isRemoving = true
+        removeSuccess = false
+        removeFailed = false
+        removeError = null
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            fetchRemoveCampsite(campsite)
+        }
+        removeJob = job
+        job.start()
+    }
+
+    /**
+     * Removes [campsite] and cleans up related reservations, lotteries, and images.
+     * Can be called directly from unit tests using runBlocking or runTest.
+     */
+    suspend fun fetchRemoveCampsite(
+        campsite: Campsite,
+        now: Long = System.currentTimeMillis(),
+        today: LocalDate = LocalDate.now(),
+    ) {
+        val callerJob = currentCoroutineContext()[Job]
+        val isOwnedLaunch = removeJob != null && callerJob == removeJob
+        if (isRemoving && !isOwnedLaunch) return
+        isRemoving = true
+        removeSuccess = false
+        removeFailed = false
+        removeError = null
+        try {
+            if (campsite.id.isBlank() || campsite.removed) {
+                removeFailed = true
+                removeError = "Unable to remove campsite."
+                return
+            }
+
+            val current = campsiteRepository.getCampsite(campsite.id)
+            if (current == null || current.removed) {
+                removeFailed = true
+                removeError = "Unable to remove campsite."
+                return
+            }
+
+            val service = deletionService ?: throw IllegalStateException("DeletionService not configured")
+            service.removeCampsite(current, now = now, today = today)
+            removeSuccess = true
+            campsites = campsites.filter { it.id != current.id }
+            fetchCampsites()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            removeFailed = true
+            removeError = "Unable to remove campsite."
+        } finally {
+            if (isOwnedLaunch) removeJob = null
+            isRemoving = false
         }
     }
 
@@ -447,6 +544,7 @@ class AdminController(
                     imageRepository = application.container.imageRepository,
                     messageRepository = application.container.messageRepository,
                     reservationRepository = application.container.reservationRepository,
+                    deletionService = application.container.deletionService,
                 )
             }
         }

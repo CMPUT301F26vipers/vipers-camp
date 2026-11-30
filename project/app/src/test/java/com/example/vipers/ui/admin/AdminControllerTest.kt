@@ -1,25 +1,35 @@
 /*
  * AdminControllerTest.kt
- * Unit tests for AdminController (US 03.04.01, US 03.05.01, US 03.06.01, US 03.12.01).
+ * Unit tests for AdminController (US 03.01.01, US 03.04.01, US 03.05.01, US 03.06.01, US 03.12.01).
  * Known issues: none.
  */
 package com.example.vipers.ui.admin
 
 import com.example.vipers.data.fake.FakeCampsiteRepository
 import com.example.vipers.data.fake.FakeImageRepository
+import com.example.vipers.data.fake.FakeLotteryRepository
 import com.example.vipers.data.fake.FakeMessageRepository
+import com.example.vipers.data.fake.FakeNotificationRepository
+import com.example.vipers.data.fake.FakePhotoReader
 import com.example.vipers.data.fake.FakeProfileRepository
 import com.example.vipers.data.fake.FakeReservationRepository
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.ImageAsset
 import com.example.vipers.domain.model.Message
 import com.example.vipers.domain.model.Reservation
+import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.CampsiteRepository
 import com.example.vipers.domain.repository.ImageRepository
+import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.MessageRepository
+import com.example.vipers.domain.repository.NotificationRepository
 import com.example.vipers.domain.repository.ProfileRepository
 import com.example.vipers.domain.repository.ReservationRepository
+import com.example.vipers.domain.service.DeletionService
+import com.example.vipers.domain.service.NotificationService
+import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,6 +43,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 
@@ -1165,5 +1176,303 @@ class AdminControllerTest {
 
         assertEquals("res-1", found?.reservationId)
         assertNull(missing)
+    }
+
+    private fun createDeletionService(
+        profileRepo: ProfileRepository = FakeProfileRepository(),
+        campsiteRepo: CampsiteRepository = FakeCampsiteRepository(),
+        lotteryRepo: LotteryRepository = FakeLotteryRepository(),
+        reservationRepo: ReservationRepository = FakeReservationRepository(),
+        imageRepo: ImageRepository = FakeImageRepository(),
+        notificationRepo: NotificationRepository = FakeNotificationRepository(),
+    ): DeletionService {
+        val notificationService = NotificationService(
+            notificationRepo, campsiteRepo, profileRepo, lotteryRepo,
+        )
+        return DeletionService(
+            profileRepo, campsiteRepo, lotteryRepo, reservationRepo, imageRepo, notificationService,
+        )
+    }
+
+    @Test
+    fun fetchRemoveCampsite_successfulRemoval_callsDeletionServiceAndRemovesFromAdminList() = runBlocking {
+        val campsite1 = Campsite(id = "c1", ownerId = "o1", name = "Camp One")
+        val campsite2 = Campsite(id = "c2", ownerId = "o2", name = "Camp Two")
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsite1, campsite2))
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = FakeProfileRepository(),
+            deletionService = deletionService,
+        )
+
+        assertEquals(2, viewModel.campsites.size)
+
+        viewModel.fetchRemoveCampsite(campsite1)
+
+        assertFalse(viewModel.isRemoving)
+        assertTrue(viewModel.removeSuccess)
+        assertFalse(viewModel.removeFailed)
+        assertNull(viewModel.removeError)
+
+        // Removed campsite disappears from the admin list
+        assertEquals(1, viewModel.campsites.size)
+        assertEquals("c2", viewModel.campsites.single().id)
+
+        // Campsite is marked removed in the repository
+        assertTrue(campsiteRepo.getCampsite("c1")?.removed == true)
+    }
+
+    @Test
+    fun removeCampsite_viaViewModelScope_successfullyRemovesCampsite() = runBlocking {
+        val campsite = Campsite(id = "c1", ownerId = "o1", name = "Camp One")
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsite))
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = FakeProfileRepository(),
+            deletionService = deletionService,
+        )
+
+        assertEquals(1, viewModel.campsites.size)
+
+        viewModel.removeCampsite(campsite)
+
+        assertFalse(viewModel.isRemoving)
+        assertTrue(viewModel.removeSuccess)
+        assertFalse(viewModel.removeFailed)
+        assertNull(viewModel.removeError)
+        assertTrue(viewModel.campsites.isEmpty())
+    }
+
+    @Test
+    fun fetchRemoveCampsite_whenServiceFails_exposesErrorAndLeavesOperationRetryable() = runBlocking {
+        val campsite = Campsite(id = "c1", ownerId = "o1", name = "Camp One")
+        val fakeRepo = FakeCampsiteRepository(listOf(campsite))
+        var shouldFail = true
+        val failingCampsiteRepo = object : CampsiteRepository by fakeRepo {
+            override suspend fun removeCampsite(id: String) {
+                if (shouldFail) {
+                    throw IllegalStateException("Database write failed")
+                }
+                fakeRepo.removeCampsite(id)
+            }
+        }
+        val deletionService = createDeletionService(campsiteRepo = failingCampsiteRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = failingCampsiteRepo,
+            profileRepository = FakeProfileRepository(),
+            deletionService = deletionService,
+        )
+
+        // First attempt fails
+        viewModel.fetchRemoveCampsite(campsite)
+
+        assertFalse(viewModel.isRemoving)
+        assertFalse(viewModel.removeSuccess)
+        assertTrue(viewModel.removeFailed)
+        assertEquals("Unable to remove campsite.", viewModel.removeError)
+        assertEquals(1, viewModel.campsites.size)
+
+        // Operation is retryable: retry succeeds
+        shouldFail = false
+        viewModel.fetchRemoveCampsite(campsite)
+
+        assertFalse(viewModel.isRemoving)
+        assertTrue(viewModel.removeSuccess)
+        assertFalse(viewModel.removeFailed)
+        assertNull(viewModel.removeError)
+        assertTrue(viewModel.campsites.isEmpty())
+    }
+
+    @Test
+    fun fetchRemoveCampsite_duplicateRemovalRequestsArePrevented() = runTest {
+        val campsite = Campsite(id = "c1", ownerId = "o1", name = "Camp One")
+        val fakeRepo = FakeCampsiteRepository(listOf(campsite))
+        val gate = CompletableDeferred<Unit>()
+        var removeCalls = 0
+        val slowRepo = object : CampsiteRepository by fakeRepo {
+            override suspend fun removeCampsite(id: String) {
+                removeCalls++
+                gate.await()
+                fakeRepo.removeCampsite(id)
+            }
+        }
+        val deletionService = createDeletionService(campsiteRepo = slowRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = slowRepo,
+            profileRepository = FakeProfileRepository(),
+            deletionService = deletionService,
+        )
+
+        // Start request 1 (suspends at gate.await())
+        val job1 = launch(Dispatchers.Unconfined) { viewModel.fetchRemoveCampsite(campsite) }
+
+        assertTrue(viewModel.isRemoving)
+
+        // Attempt duplicate request 2 while request 1 is running
+        val job2 = launch(Dispatchers.Unconfined) { viewModel.fetchRemoveCampsite(campsite) }
+        job2.join()
+
+        // Resume request 1
+        gate.complete(Unit)
+        job1.join()
+
+        assertEquals(1, removeCalls)
+        assertFalse(viewModel.isRemoving)
+        assertTrue(viewModel.removeSuccess)
+        assertTrue(viewModel.campsites.isEmpty())
+    }
+
+    @Test
+    fun removeCampsite_multipleCallsBeforeFirstCoroutineExecutes_preventDuplicates() = runTest {
+        val standardDispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(standardDispatcher)
+        try {
+            val campsite = Campsite(id = "c1", ownerId = "o1", name = "Camp One")
+            val fakeRepo = FakeCampsiteRepository(listOf(campsite))
+            var removeCalls = 0
+            val trackingRepo = object : CampsiteRepository by fakeRepo {
+                override suspend fun removeCampsite(id: String) {
+                    removeCalls++
+                    fakeRepo.removeCampsite(id)
+                }
+            }
+            val deletionService = createDeletionService(campsiteRepo = trackingRepo)
+            val viewModel = AdminController(
+                campsiteRepository = trackingRepo,
+                profileRepository = FakeProfileRepository(),
+                deletionService = deletionService,
+            )
+
+            // Launch two calls before any queued coroutine on Main has executed
+            viewModel.removeCampsite(campsite)
+            viewModel.removeCampsite(campsite)
+            assertTrue(viewModel.isRemoving)
+
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(1, removeCalls)
+            assertFalse(viewModel.isRemoving)
+            assertTrue(viewModel.removeSuccess)
+            assertTrue(viewModel.campsites.isEmpty())
+        } finally {
+            Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher())
+        }
+    }
+
+    @Test
+    fun fetchRemoveCampsite_missingOrAlreadyRemovedCampsite_isNotRemovedAgain() = runBlocking {
+        val removedCampsite = Campsite(id = "c-removed", ownerId = "o1", name = "Old Camp", removed = true)
+        val fakeRepo = FakeCampsiteRepository(listOf(removedCampsite))
+        var serviceCallCount = 0
+        val trackingRepo = object : CampsiteRepository by fakeRepo {
+            override suspend fun removeCampsite(id: String) {
+                serviceCallCount++
+                fakeRepo.removeCampsite(id)
+            }
+        }
+        val deletionService = createDeletionService(campsiteRepo = trackingRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = trackingRepo,
+            profileRepository = FakeProfileRepository(),
+            deletionService = deletionService,
+        )
+
+        // Target is missing from repository
+        val missingCampsite = Campsite(id = "non-existent", ownerId = "o1", name = "Ghost")
+        viewModel.fetchRemoveCampsite(missingCampsite)
+
+        assertEquals(0, serviceCallCount)
+        assertFalse(viewModel.isRemoving)
+        assertFalse(viewModel.removeSuccess)
+        assertTrue(viewModel.removeFailed)
+        assertEquals("Unable to remove campsite.", viewModel.removeError)
+
+        // Target is already marked removed
+        viewModel.fetchRemoveCampsite(removedCampsite)
+
+        assertEquals(0, serviceCallCount)
+        assertFalse(viewModel.isRemoving)
+        assertFalse(viewModel.removeSuccess)
+        assertTrue(viewModel.removeFailed)
+        assertEquals("Unable to remove campsite.", viewModel.removeError)
+    }
+
+    @Test
+    fun fetchRemoveCampsite_propagatesCancellationException() = runBlocking {
+        val campsite = Campsite(id = "c1", ownerId = "o1", name = "Camp One")
+        val fakeRepo = FakeCampsiteRepository(listOf(campsite))
+        val cancellingRepo = object : CampsiteRepository by fakeRepo {
+            override suspend fun removeCampsite(id: String) {
+                throw CancellationException("Removal cancelled")
+            }
+        }
+        val deletionService = createDeletionService(campsiteRepo = cancellingRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = cancellingRepo,
+            profileRepository = FakeProfileRepository(),
+            deletionService = deletionService,
+        )
+
+        var thrownException: CancellationException? = null
+        try {
+            viewModel.fetchRemoveCampsite(campsite)
+        } catch (e: CancellationException) {
+            thrownException = e
+        }
+
+        assertEquals("Removal cancelled", thrownException?.message)
+        assertFalse(viewModel.isRemoving)
+        assertFalse(viewModel.removeSuccess)
+    }
+
+    @Test
+    fun fetchRemoveCampsite_preservesDeletionServiceCascadeBehavior() = runBlocking {
+        val campsite = Campsite(id = "c1", ownerId = "o1", name = "Camp One", imageId = "img-c1")
+        val reservation = Reservation(
+            id = "res-1",
+            campsiteId = "c1",
+            ownerId = "o1",
+            userId = "u1",
+            checkIn = "2027-06-01",
+            checkOut = "2027-06-03",
+        )
+        val image = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "o1", ImageAsset.OWNER_CAMPSITE, "c1", "Camp Photo", 1000L,
+        ).copy(id = "img-c1")
+
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsite))
+        val resRepo = FakeReservationRepository(listOf(reservation))
+        val imageRepo = FakeImageRepository(listOf(image))
+        val deletionService = createDeletionService(
+            campsiteRepo = campsiteRepo,
+            reservationRepo = resRepo,
+            imageRepo = imageRepo,
+        )
+
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = FakeProfileRepository(),
+            deletionService = deletionService,
+        )
+
+        viewModel.fetchRemoveCampsite(campsite, today = LocalDate.of(2027, 5, 1))
+
+        assertTrue(viewModel.removeSuccess)
+        // Active reservation cancelled
+        assertEquals(ReservationStatus.CANCELLED, resRepo.getReservation("res-1")?.status)
+        // Image deleted
+        assertNull(imageRepo.getImage("img-c1"))
+        // Campsite marked removed in repo
+        assertTrue(campsiteRepo.getCampsite("c1")?.removed == true)
+        // Campsite removed from controller list
+        assertTrue(viewModel.campsites.isEmpty())
     }
 }
