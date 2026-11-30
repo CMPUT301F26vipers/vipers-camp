@@ -57,4 +57,11 @@ interface CampsiteRepository {
 
     /** Saves [calendar] for its campsite, replacing the old one. */
     suspend fun saveAvailability(calendar: AvailabilityCalendar)
+
+    /**
+     * Clears [Campsite.imageId] on [campsiteId] only if it currently matches [imageId], and deletes
+     * the image [imageId], atomically (US 03.03.01). Preserves all other campsite fields, and leaves
+     * any replacement photo untouched.
+     */
+    suspend fun clearImageIfMatches(campsiteId: String, imageId: String)
 }

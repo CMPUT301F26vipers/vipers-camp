@@ -1,7 +1,7 @@
 /*
  * ImageDetailsScreen.kt
- * Displays an enlarged view of an uploaded image for admins (US 03.06.01, mockup A07b).
- * Known issues: image deletion is added in US 03.03.01.
+ * Displays an enlarged view of an uploaded image for admins, with image removal (US 03.03.01, US 03.06.01, mockups A07b, A08).
+ * Known issues: none.
  */
 package com.example.vipers.ui.admin
 
@@ -16,18 +16,28 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -48,6 +58,16 @@ fun ImageDetailsScreen(
     onBack: () -> Unit,
     controller: AdminController = viewModel(factory = AdminController.Factory)
 ) {
+    var imageToRemove by remember { mutableStateOf<ImageAsset?>(null) }
+
+    LaunchedEffect(controller.removeImageSuccess) {
+        if (controller.removeImageSuccess) {
+            imageToRemove = null
+            controller.clearImageRemovalState()
+            onBack()
+        }
+    }
+
     LaunchedEffect(imageId) {
         if (controller.images.isEmpty()) {
             controller.loadImages()
@@ -177,10 +197,133 @@ fun ImageDetailsScreen(
                             }
                         }
                     }
+
+                    Button(
+                        onClick = {
+                            controller.clearImageRemovalState()
+                            imageToRemove = image
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("button_remove_image")
+                    ) {
+                        Text("Remove")
+                    }
                 }
             }
         }
     }
+
+    imageToRemove?.let { target ->
+        RemoveImageDialog(
+            ownerLabel = controller.getImageOwnerName(target),
+            controller = controller,
+            onDismiss = {
+                imageToRemove = null
+                controller.clearImageRemovalState()
+            },
+            onConfirm = {
+                controller.removeImage(target)
+            }
+        )
+    }
+}
+
+/** Confirmation dialog for removing an uploaded image (US 03.03.01, mockup A08). */
+@Composable
+private fun RemoveImageDialog(
+    ownerLabel: String,
+    controller: AdminController,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = {
+            if (!controller.isRemovingImage) {
+                onDismiss()
+            }
+        },
+        title = {
+            Text("Remove image?")
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Are you sure you want to remove this image for $ownerLabel? This will " +
+                        "delete the image and clear it from its campsite or profile if it is still " +
+                        "in use. This can't be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                if (controller.isRemovingImage) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .testTag("image_removal_progress")
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Removing image…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (controller.removeImageFailed) {
+                    Text(
+                        text = controller.removeImageError ?: "Unable to remove image.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .testTag("image_removal_error")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (!controller.isRemovingImage) {
+                        onConfirm()
+                    }
+                },
+                enabled = !controller.isRemovingImage,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("confirm_remove_image_button")
+            ) {
+                Text("Remove")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                enabled = !controller.isRemovingImage,
+                modifier = Modifier.testTag("cancel_remove_image_button")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 /** Displays a labelled field in the image details card. */

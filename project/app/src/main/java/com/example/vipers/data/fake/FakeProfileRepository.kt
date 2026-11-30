@@ -49,6 +49,18 @@ class FakeProfileRepository(
         if (imageId != null) images?.deleteImage(imageId)
     }
 
+    override suspend fun clearImageIfMatches(id: String, imageId: String) {
+        val profile = profiles[id]
+        if (profile != null && profile.imageId == imageId) {
+            if (images != null) {
+                setPhoto(id, null, imageId)
+                return
+            }
+            profiles[id] = profile.copy(imageId = null)
+        }
+        images?.deleteImage(imageId)
+    }
+
     // Firestore drops an update to a profile that doesn't exist; the fake throws so tests notice
     private fun profileFor(id: String): UserProfile =
         profiles[id] ?: throw NoSuchElementException("No profile with ID $id")

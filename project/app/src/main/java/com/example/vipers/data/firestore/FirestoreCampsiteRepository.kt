@@ -15,7 +15,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 
 /** Stores campsites in Firestore. */
 class FirestoreCampsiteRepository(
-    db: FirebaseFirestore = FirebaseFirestore.getInstance(),
+    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
 ) : CampsiteRepository {
 
     private val collection = db.collection("campsites")
@@ -88,6 +88,19 @@ class FirestoreCampsiteRepository(
                 "heldNights" to calendar.heldNights,
             )
         ).await()
+    }
+
+    override suspend fun clearImageIfMatches(campsiteId: String, imageId: String) {
+        val campsiteRef = collection.document(campsiteId)
+        val imageRef = db.collection("images").document(imageId)
+        db.runTransaction { tx ->
+            val snap = tx.get(campsiteRef)
+            if (snap.exists() && snap.getString("imageId") == imageId) {
+                tx.update(campsiteRef, "imageId", null)
+            }
+            tx.delete(imageRef)
+            null
+        }.await()
     }
 }
 
