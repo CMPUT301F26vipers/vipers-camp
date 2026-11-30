@@ -84,8 +84,22 @@ interface LotteryRepository {
     /** Loads the lotteries that cover [campsiteId] and haven't been removed. */
     suspend fun getLotteriesForCampsite(campsiteId: String): List<Lottery>
 
+    /** Loads live membership before deletion, failing if authoritative data is unavailable. */
+    suspend fun getLotteriesForCampsiteDeletion(campsiteId: String): List<Lottery> =
+        getLotteriesForCampsite(campsiteId)
+
     /** Loads the non-removed lotteries that currently have a pending invite for [campsiteId]. */
     suspend fun getLotteriesWithPendingCampsite(campsiteId: String): List<Lottery>
+
+    /** Loads the non-removed lotteries created by [ownerId] ([Lottery.ownerId] == [ownerId]). */
+    suspend fun getLotteriesByCreator(ownerId: String): List<Lottery>
+
+    /**
+     * Atomically revokes creator access for [creatorId] on [lotteryId], keeping [Lottery.ownerId]
+     * as historical identity while setting [Lottery.creatorRevoked] and removing [creatorId] from
+     * [Lottery.ownerIds]. Preserves co-owners, campsites, entries, and draw metadata.
+     */
+    suspend fun revokeCreatorAccess(lotteryId: String, creatorId: String)
 
     /**
      * Loads the lotteries the app should draw at time [now] (US 02.05.01b): see
@@ -96,8 +110,8 @@ interface LotteryRepository {
     /**
      * Closes registration for [lotteryId] at [now] so the creator can draw early (US 02.05.01b).
      * In one transaction, moves registrationEnd to [now] if registration is still open, so nobody
-     * can join after this. When [callerId] is non-null, requires [callerId] to be the lottery's
-     * creator ([Lottery.isCreatedBy]). Returns true if registration is closed afterwards, or false
+     * can join after this. When [callerId] is non-null, requires [callerId] to hold creator access
+     * ([Lottery.hasCreatorAccess]). Returns true if registration is closed afterwards, or false
      * if the lottery is missing, unauthorized, or can't be drawn now (see [Lottery.canOwnerDraw]).
      */
     suspend fun closeRegistration(
@@ -139,10 +153,11 @@ interface LotteryRepository {
     /**
      * Atomically updates editable fields of an existing [lottery] in a transaction (US 02.04.02, 02.04.06).
      *
-     * In one transaction, reads the latest stored lottery, enforces caller ownership ([callerId]),
-     * checks edit eligibility (not drawn, removed, or closed), validates proposed fields (including
-     * `campsiteIds`) against the current waiting-list count (preventing capacity from being set below
-     * current entrants), and updates only editable fields while preserving all unedited fields.
+     * In one transaction, reads the latest stored lottery, enforces creator access ([Lottery.hasCreatorAccess]
+     * for [callerId]), checks edit eligibility (not drawn, removed, or closed), validates proposed
+     * fields (including `campsiteIds`) against the current waiting-list count (preventing capacity
+     * from being set below current entrants), and updates only editable fields while preserving all
+     * unedited fields.
      *
      * @param lottery Proposed lottery fields to update.
      * @param callerId The device ID of the authenticated user performing the edit.

@@ -63,8 +63,11 @@ class CampsiteMappingTest {
     }
 
     @Test
-    fun toMap_newCampsiteIsNotRemoved() {
-        assertEquals(false, campsite.toMap()["removed"])
+    fun toMap_newCampsiteIsNotRemovedOrDeleting() {
+        val map = campsite.toMap()
+        assertEquals(false, map["removed"])
+        assertEquals(false, map["deleting"])
+        assertEquals(true, campsite.copy(deleting = true).toMap()["deleting"])
     }
 
     @Test

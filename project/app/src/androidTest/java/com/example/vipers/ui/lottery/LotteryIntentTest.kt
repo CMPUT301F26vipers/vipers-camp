@@ -944,7 +944,7 @@ class LotteryIntentTest {
             bookingStart = now + 120_000,
             bookingEnd = now + 240_000,
         )
-        runBlocking { lotteryRepository.addLottery(lottery) }
+        runBlocking { lotteryRepository.seedLottery(lottery) }
 
         // Start directly with LotteryFormScreen in edit mode for this lottery
         composeRule.setContent {
@@ -1127,7 +1127,8 @@ class LotteryIntentTest {
     fun editLottery_withIneligibleStoredCampsite_requiresConfirmationAndSavesUpdatedMembership() {
         val now = System.currentTimeMillis()
         val futureNight = runBlocking { campsiteRepository.getAvailability("c-123").openNights.single() }
-        val lotteryId = runBlocking {
+        val lotteryId = "lottery-legacy"
+        runBlocking {
             campsiteRepository.addCampsite(Campsite(id = "c-2", ownerId = ownerId, name = "Jasper Spot"))
             campsiteRepository.saveAvailability(
                 AvailabilityCalendar(campsiteId = "c-2", openNights = listOf(futureNight)),
@@ -1138,8 +1139,9 @@ class LotteryIntentTest {
             campsiteRepository.addCampsite(
                 Campsite(id = "c-foreign", ownerId = "other-owner", name = "Hidden Foreign Spot"),
             )
-            lotteryRepository.addLottery(
+            lotteryRepository.seedLottery(
                 Lottery(
+                    id = lotteryId,
                     ownerId = ownerId,
                     campsiteIds = listOf("c-123", "c-removed", "c-foreign"),
                     nightsOffered = listOf(futureNight),

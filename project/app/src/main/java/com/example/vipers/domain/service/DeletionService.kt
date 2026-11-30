@@ -52,7 +52,7 @@ class DeletionService(
         now: Long = System.currentTimeMillis(),
         today: LocalDate = LocalDate.now(),
     ) {
-        deleteProfile(userId, now, today, sendCancellationNotices = true)
+        deleteProfile(userId, now, today, sendCancellationNotices = true, revokeCreatorAccess = false)
     }
 
     /**
@@ -60,7 +60,8 @@ class DeletionService(
      * holders and waiting-list/lottery entrants at their owned campsites with
      * [com.example.vipers.domain.model.NotificationType.CAMPSITE_REMOVED] (and optional [reason]),
      * cancels active reservations (keeping past stays as of [today]), removes affected lotteries
-     * and entries, removes all owned campsites, and deletes the owner's profile and photo.
+     * and entries, revokes creator/owner access on surviving drawn lotteries, removes all owned
+     * campsites, and deletes the owner's profile and photo.
      * Preserves existing message logs and unaffected lotteries.
      *
      * Notifications are sent before modifying records using deterministic IDs so a failed removal
@@ -98,7 +99,7 @@ class DeletionService(
             )
         }
 
-        deleteProfile(userId, now, today, sendCancellationNotices = false)
+        deleteProfile(userId, now, today, sendCancellationNotices = false, revokeCreatorAccess = true)
     }
 
     private suspend fun deleteProfile(
@@ -106,6 +107,7 @@ class DeletionService(
         now: Long,
         today: LocalDate,
         sendCancellationNotices: Boolean,
+        revokeCreatorAccess: Boolean,
     ) {
         val profile = profileRepository.getProfile(userId) ?: return
 
@@ -125,8 +127,32 @@ class DeletionService(
         for (campsite in campsiteRepository.getCampsitesByOwner(userId)) {
             removeCampsite(campsite, now, today, sendCancellationNotices)
         }
+        if (revokeCreatorAccess) {
+            revokeSurvivingCreatorLotteries(userId)
+        }
 
         profileRepository.deleteProfile(userId, profile.imageId)
+    }
+
+    private suspend fun revokeSurvivingCreatorLotteries(userId: String) {
+        for (lottery in lotteryRepository.getLotteriesByCreator(userId)) {
+            if (lottery.drawnAt == null) {
+                val hasActiveCreatorSite = lottery.campsiteIds.any { cid ->
+                    val site = campsiteRepository.getCampsite(cid)
+                    site != null && !site.removed && !site.deleting && site.ownerId == userId
+                }
+                if (!hasActiveCreatorSite) {
+                    removeLottery(lottery)
+                }
+            } else {
+                lotteryRepository.revokeCreatorAccess(lottery.id, userId)
+            }
+        }
+        val stillAuthorized = lotteryRepository.getLotteriesByCreator(userId)
+            .any { it.hasCreatorAccess(userId) || it.isOwnedBy(userId) }
+        if (stillAuthorized) {
+            throw IllegalStateException("Unable to revoke creator access on surviving lottery.")
+        }
     }
 
     /**
@@ -150,6 +176,10 @@ class DeletionService(
         today: LocalDate,
         sendCancellationNotices: Boolean,
     ) {
+        // Persist and await deletion-in-progress before cleanup so concurrent lottery writes
+        // cannot newly attach or invite this campsite while retries still find it.
+        campsiteRepository.markCampsiteDeleting(campsite.id)
+
         val active = reservationRepository.getReservationsForOwner(campsite.ownerId).filter {
             it.campsiteId == campsite.id && it.isActive(today)
         }
@@ -167,7 +197,7 @@ class DeletionService(
             )
         }
 
-        val acceptedLotteries = lotteryRepository.getLotteriesForCampsite(campsite.id)
+        val acceptedLotteries = lotteryRepository.getLotteriesForCampsiteDeletion(campsite.id)
         val handledIds = mutableSetOf<String>()
         for (lottery in acceptedLotteries) {
             handledIds.add(lottery.id)
@@ -183,7 +213,7 @@ class DeletionService(
             }
         }
         if (
-            lotteryRepository.getLotteriesForCampsite(campsite.id).isNotEmpty() ||
+            lotteryRepository.getLotteriesForCampsiteDeletion(campsite.id).isNotEmpty() ||
             lotteryRepository.getLotteriesWithPendingCampsite(campsite.id).isNotEmpty()
         ) {
             throw IllegalStateException("Unable to remove campsite from shared lottery.")
@@ -229,7 +259,7 @@ class DeletionService(
     private suspend fun shouldRetireLottery(lottery: Lottery, removing: Campsite): Boolean {
         val remainingActive = lottery.campsiteIds
             .filter { it != removing.id }
-            .mapNotNull { id -> campsiteRepository.getCampsite(id)?.takeIf { !it.removed } }
+            .mapNotNull { id -> campsiteRepository.getCampsite(id)?.takeIf { !it.removed && !it.deleting } }
         if (remainingActive.isEmpty()) return true
         return lottery.drawnAt == null &&
             lottery.isCreatedBy(removing.ownerId) &&

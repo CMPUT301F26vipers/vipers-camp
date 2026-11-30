@@ -44,6 +44,7 @@ package "domain.model" {
     lng: Double?
     ratingSum: Int
     ratingCount: Int
+    deleting: Boolean
     removed: Boolean
     --
     averageRating(): Double
@@ -87,6 +88,7 @@ package "domain.model" {
     winnersCount: Int
     waitlistCapacity: Int?
     drawnAt: Long?
+    creatorRevoked: Boolean
     removed: Boolean
     waitingUserIds: List<String>
     entriesVersion: Long
@@ -95,6 +97,7 @@ package "domain.model" {
     effectiveOwnerIds: List<String>
     isOwnedBy(userId: String): Boolean
     isCreatedBy(userId: String): Boolean
+    hasCreatorAccess(userId: String): Boolean
     status(now: Long): LotteryStatus
     canEntrantJoin(now: Long): Boolean
     canOwnerDraw(now: Long): Boolean

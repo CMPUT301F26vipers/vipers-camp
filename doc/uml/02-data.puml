@@ -35,6 +35,7 @@ package "domain.repository" {
     suspend addCampsite(campsite: Campsite): String
     suspend getCampsite(id: String): Campsite?
     suspend updateCampsite(campsite: Campsite)
+    suspend markCampsiteDeleting(id: String)
     suspend removeCampsite(id: String)
     suspend getCampsitesByOwner(ownerId: String): List<Campsite>
     suspend getAllCampsites(): List<Campsite>
@@ -47,7 +48,10 @@ package "domain.repository" {
     suspend addLottery(lottery: Lottery): String
     suspend getLottery(id: String): Lottery?
     suspend getLotteriesForCampsite(campsiteId: String): List<Lottery>
+    suspend getLotteriesForCampsiteDeletion(campsiteId: String): List<Lottery>
     suspend getLotteriesWithPendingCampsite(campsiteId: String): List<Lottery>
+    suspend getLotteriesByCreator(ownerId: String): List<Lottery>
+    suspend revokeCreatorAccess(lotteryId: String, creatorId: String)
     suspend getLotteriesToDraw(now: Long): List<Lottery>
     suspend closeRegistration(lotteryId: String, now: Long, callerId: String?): Boolean
     suspend updateLottery(lottery: Lottery, callerId: String, now: Long, zone: ZoneId): UpdateLotteryResult

@@ -5,6 +5,7 @@
  */
 package com.example.vipers.data.fake
 
+import com.example.vipers.data.firestore.normalizeLotteryOwnerIds
 import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.DrawManifestChunk
@@ -66,6 +67,12 @@ class FakeLotteryRepository(
         allLotteries.value = lotteries.toMap()
     }
 
+    /** Loads a stored record as-is for tests that exercise legacy or invalid data. */
+    suspend fun seedLottery(lottery: Lottery): Unit = mutex.withLock {
+        lotteries[lottery.id] = lottery
+        publishLotteries()
+    }
+
     override suspend fun addLottery(lottery: Lottery): String = mutex.withLock {
         val id = "lottery-${nextId++}"
         val cleanCampsiteIds = lottery.campsiteIds.filter { it.isNotBlank() }.distinct()
@@ -77,7 +84,22 @@ class FakeLotteryRepository(
             ownerIds = listOf(lottery.ownerId).filter { it.isNotBlank() },
             campsiteIds = cleanCampsiteIds,
             pendingCampsiteIds = cleanPendingIds,
+            creatorRevoked = false,
         )
+        val campsitesRepoForSelected = campsiteRepository
+        if (campsitesRepoForSelected != null) {
+            if (cleanCampsiteIds.isEmpty()) {
+                throw IllegalStateException("Select a campsite")
+            }
+            for (cid in cleanCampsiteIds) {
+                val site = campsitesRepoForSelected.getCampsite(cid)
+                if (site == null || site.removed || site.deleting || site.ownerId != normalized.ownerId) {
+                    throw IllegalStateException(
+                        "One or more selected campsites are no longer available or you do not own them.",
+                    )
+                }
+            }
+        }
         if (cleanPendingIds.isNotEmpty()) {
             val now = System.currentTimeMillis()
             val campsitesRepo = campsiteRepository
@@ -86,7 +108,7 @@ class FakeLotteryRepository(
                 ?: throw IllegalStateException("notificationRepository must be configured when inviting campsites")
             val invitedSites = cleanPendingIds.map { cid ->
                 val site = campsitesRepo.getCampsite(cid)
-                if (site == null || site.removed || site.ownerId == normalized.ownerId) {
+                if (site == null || site.removed || site.deleting || site.ownerId == normalized.ownerId) {
                     throw IllegalStateException("One or more invited campsites are no longer available.")
                 }
                 site
@@ -112,6 +134,29 @@ class FakeLotteryRepository(
         lotteries.values.filter { campsiteId in it.pendingCampsiteIds && !it.removed }
     }
 
+    override suspend fun getLotteriesByCreator(ownerId: String): List<Lottery> = mutex.withLock {
+        if (ownerId.isBlank()) return@withLock emptyList()
+        lotteries.values.filter { !it.removed && it.ownerId == ownerId }
+    }
+
+    override suspend fun revokeCreatorAccess(lotteryId: String, creatorId: String): Unit = mutex.withLock {
+        if (lotteryId.isBlank() || creatorId.isBlank()) return@withLock
+        val lottery = lotteries[lotteryId] ?: return@withLock
+        if (lottery.removed || !lottery.isCreatedBy(creatorId)) return@withLock
+        val remainingOwners = normalizeLotteryOwnerIds(
+            ownerId = lottery.ownerId,
+            candidateOwnerIds = lottery.effectiveOwnerIds,
+            creatorRevoked = true,
+        )
+        if (!lottery.creatorRevoked || lottery.ownerIds != remainingOwners) {
+            lotteries[lotteryId] = lottery.copy(
+                creatorRevoked = true,
+                ownerIds = remainingOwners,
+            )
+            publishLotteries()
+        }
+    }
+
     override suspend fun updateLottery(
         lottery: Lottery,
         callerId: String,
@@ -121,7 +166,7 @@ class FakeLotteryRepository(
         val stored = lotteries[lottery.id]
             ?: return@withLock UpdateLotteryResult.Error("Lottery not found")
 
-        if (callerId.isBlank() || !stored.isCreatedBy(callerId)) {
+        if (callerId.isBlank() || !stored.hasCreatorAccess(callerId)) {
             return@withLock UpdateLotteryResult.Error("You do not own this lottery")
         }
 
@@ -150,13 +195,17 @@ class FakeLotteryRepository(
             val storedCoOwnerIds = stored.effectiveOwnerIds.filter { it != stored.ownerId }.toSet()
             val preservedCoOwnerIds = stored.campsiteIds.filter { cid ->
                 val site = siteById[cid]
-                site != null && !site.removed && site.ownerId != stored.ownerId && site.ownerId in storedCoOwnerIds
+                site != null &&
+                    !site.removed &&
+                    !site.deleting &&
+                    site.ownerId != stored.ownerId &&
+                    site.ownerId in storedCoOwnerIds
             }
 
             val creatorSubmittedIds = submittedIds.filter { it !in preservedCoOwnerIds }
             for (cid in creatorSubmittedIds) {
                 val site = siteById[cid]
-                if (site == null || site.removed || site.ownerId != stored.ownerId) {
+                if (site == null || site.removed || site.deleting || site.ownerId != stored.ownerId) {
                     return@withLock UpdateLotteryResult.Error(
                         "One or more selected campsites are no longer available or you do not own them.",
                     )
@@ -167,21 +216,25 @@ class FakeLotteryRepository(
             }
 
             finalCampsiteIds = (creatorSubmittedIds + preservedCoOwnerIds).distinct()
-            finalOwnerIds = (
-                listOf(stored.ownerId) +
-                    finalCampsiteIds.mapNotNull { cid -> siteById[cid]?.takeIf { !it.removed }?.ownerId }
-                ).filter { it.isNotBlank() }.distinct()
+            finalOwnerIds = normalizeLotteryOwnerIds(
+                ownerId = stored.ownerId,
+                candidateOwnerIds = finalCampsiteIds.mapNotNull { cid ->
+                    siteById[cid]?.takeIf { !it.removed && !it.deleting }?.ownerId
+                },
+                creatorRevoked = stored.creatorRevoked,
+            )
 
             // Preserve already-pending sites not yet accepted, and validate only new invite targets.
             val retainedPending = stored.pendingCampsiteIds.filter { cid ->
-                cid !in finalCampsiteIds && siteById[cid]?.let { !it.removed && it.ownerId != stored.ownerId } == true
+                cid !in finalCampsiteIds &&
+                    siteById[cid]?.let { !it.removed && !it.deleting && it.ownerId != stored.ownerId } == true
             }
             val addedPending = requestedPendingIds.filter { cid ->
                 cid !in finalCampsiteIds && cid !in stored.pendingCampsiteIds
             }
             for (cid in addedPending) {
                 val site = siteById[cid]
-                if (site == null || site.removed || site.ownerId == stored.ownerId) {
+                if (site == null || site.removed || site.deleting || site.ownerId == stored.ownerId) {
                     return@withLock UpdateLotteryResult.Error(
                         "One or more invited campsites are no longer available.",
                     )
@@ -261,7 +314,7 @@ class FakeLotteryRepository(
 
     override suspend fun closeRegistration(lotteryId: String, now: Long, callerId: String?): Boolean = mutex.withLock {
         val lottery = lotteries[lotteryId] ?: return@withLock false
-        if (callerId != null && !lottery.isCreatedBy(callerId)) return@withLock false
+        if (callerId != null && !lottery.hasCreatorAccess(callerId)) return@withLock false
         if (!lottery.canOwnerDraw(now)) return@withLock false
         if (now < lottery.registrationEnd) {
             lotteries[lotteryId] = lottery.copy(registrationEnd = now)
@@ -301,13 +354,17 @@ class FakeLotteryRepository(
         }
 
         val campsite = campsitesRepo.getCampsite(campsiteId)
-        if (campsite == null || campsite.removed || campsite.ownerId != callerId) {
+        if (campsite == null || campsite.removed || campsite.deleting || campsite.ownerId != callerId) {
             return@withLock AcceptInviteResult.Error("This campsite is no longer available or you do not own it.")
         }
 
         if (campsiteId in lottery.campsiteIds) {
             val cleanedPending = lottery.pendingCampsiteIds.filter { it != campsiteId }
-            val updatedOwners = (lottery.effectiveOwnerIds + callerId).distinct()
+            val updatedOwners = normalizeLotteryOwnerIds(
+                ownerId = lottery.ownerId,
+                candidateOwnerIds = lottery.effectiveOwnerIds + callerId,
+                creatorRevoked = lottery.creatorRevoked,
+            )
             if (cleanedPending != lottery.pendingCampsiteIds || updatedOwners != lottery.ownerIds) {
                 lotteries[lotteryId] = lottery.copy(
                     pendingCampsiteIds = cleanedPending,
@@ -319,7 +376,7 @@ class FakeLotteryRepository(
             return@withLock AcceptInviteResult.AlreadyAccepted
         }
 
-        if (campsiteId !in lottery.pendingCampsiteIds) {
+        if (lottery.creatorRevoked || campsiteId !in lottery.pendingCampsiteIds) {
             return@withLock AcceptInviteResult.Error("This invitation is no longer pending.")
         }
 
@@ -346,7 +403,11 @@ class FakeLotteryRepository(
         lotteries[lotteryId] = lottery.copy(
             campsiteIds = (lottery.campsiteIds + campsiteId).distinct(),
             pendingCampsiteIds = lottery.pendingCampsiteIds.filter { it != campsiteId },
-            ownerIds = (lottery.effectiveOwnerIds + callerId).distinct(),
+            ownerIds = normalizeLotteryOwnerIds(
+                ownerId = lottery.ownerId,
+                candidateOwnerIds = lottery.effectiveOwnerIds + callerId,
+                creatorRevoked = lottery.creatorRevoked,
+            ),
         )
         publishLotteries()
         if (!invite.read) notifsRepo.markRead(invite.id)
@@ -402,7 +463,7 @@ class FakeLotteryRepository(
                 "You can only remove your own campsites from this lottery.",
             )
         }
-        if (targetSite == null && enforceEditable && !lottery.isCreatedBy(callerId)) {
+        if (targetSite == null && enforceEditable && !lottery.hasCreatorAccess(callerId)) {
             return@withLock RemoveCampsiteFromLotteryResult.Error(
                 "You can only remove your own campsites from this lottery.",
             )
@@ -413,11 +474,11 @@ class FakeLotteryRepository(
             if (remainingCampsiteIds.isEmpty()) {
                 return@withLock RemoveCampsiteFromLotteryResult.Error("A lottery must cover at least one campsite.")
             }
-            if (lottery.isCreatedBy(callerId)) {
+            if (lottery.hasCreatorAccess(callerId)) {
                 val hasCreatorSiteLeft = if (campsitesRepo != null) {
                     remainingCampsiteIds.any { cid ->
                         val site = siteById[cid]
-                        site != null && !site.removed && site.ownerId == lottery.ownerId
+                        site != null && !site.removed && !site.deleting && site.ownerId == lottery.ownerId
                     }
                 } else {
                     false
@@ -431,12 +492,19 @@ class FakeLotteryRepository(
         }
 
         val updatedOwnerIds = if (campsitesRepo != null) {
-            (
-                listOf(lottery.ownerId) +
-                    remainingCampsiteIds.mapNotNull { cid -> siteById[cid]?.takeIf { !it.removed }?.ownerId }
-                ).filter { it.isNotBlank() }.distinct()
+            normalizeLotteryOwnerIds(
+                ownerId = lottery.ownerId,
+                candidateOwnerIds = remainingCampsiteIds.mapNotNull { cid ->
+                    siteById[cid]?.takeIf { !it.removed }?.ownerId
+                },
+                creatorRevoked = lottery.creatorRevoked,
+            )
         } else {
-            lottery.effectiveOwnerIds.filter { it == lottery.ownerId || it != callerId }.distinct()
+            normalizeLotteryOwnerIds(
+                ownerId = lottery.ownerId,
+                candidateOwnerIds = lottery.effectiveOwnerIds.filter { it == lottery.ownerId || it != callerId },
+                creatorRevoked = lottery.creatorRevoked,
+            )
         }
 
         lotteries[lotteryId] = lottery.copy(

@@ -27,6 +27,8 @@ import java.time.LocalDate
  * @property winnersCount How many entrants the draw picks; at least 1.
  * @property waitlistCapacity Most entrants allowed to join, or null for no limit.
  * @property drawnAt When the draw ran, or null if it hasn't.
+ * @property creatorRevoked True once an admin removes the lottery's creator on a surviving lottery,
+ * revoking their creator and owner access while keeping [ownerId] as historical identity.
  * @property removed True once an admin removes it.
  * @property waitingUserIds Device IDs of entrants currently on the waiting list.
  * @property entriesVersion Counter incremented on waiting-list membership changes.
@@ -50,6 +52,7 @@ data class Lottery(
     val winnersCount: Int = 1,
     val waitlistCapacity: Int? = null,
     val drawnAt: Long? = null,
+    val creatorRevoked: Boolean = false,
     val removed: Boolean = false,
     val waitingUserIds: List<String> = emptyList(),
     val entriesVersion: Long = 0L,
@@ -60,19 +63,28 @@ data class Lottery(
 ) {
 
     /**
-     * Participating owner IDs for this lottery (US 02.04.08): always includes [ownerId] (falling
-     * back to it for legacy records that predate [ownerIds]) plus distinct non-blank IDs in [ownerIds].
+     * Participating owner IDs for this lottery (US 02.04.08): includes [ownerId] unless
+     * [creatorRevoked] is true (falling back to [ownerId] for legacy records that predate
+     * [ownerIds]), plus distinct non-blank IDs in [ownerIds].
      */
     val effectiveOwnerIds: List<String>
-        get() = (listOf(ownerId) + ownerIds).filter { it.isNotBlank() }.distinct()
+        get() = if (creatorRevoked) {
+            ownerIds.filter { it.isNotBlank() && it != ownerId }.distinct()
+        } else {
+            (listOf(ownerId) + ownerIds).filter { it.isNotBlank() }.distinct()
+        }
 
-    /** True if [userId] is a participating owner (creator or owner of an accepted campsite). */
+    /** True if [userId] is a participating owner (creator unless revoked, or owner of an accepted campsite). */
     fun isOwnedBy(userId: String): Boolean =
-        userId.isNotBlank() && (ownerId == userId || userId in ownerIds)
+        userId.isNotBlank() && userId in effectiveOwnerIds
 
-    /** True if [userId] is the immutable creator of this lottery. */
+    /** True if [userId] is the immutable historical creator of this lottery. */
     fun isCreatedBy(userId: String): Boolean =
         userId.isNotBlank() && ownerId == userId
+
+    /** True if [userId] created this lottery and their creator access has not been revoked. */
+    fun hasCreatorAccess(userId: String): Boolean =
+        isCreatedBy(userId) && !creatorRevoked
 
     /**
      * The lottery's stage at time [now] (milliseconds since 1970), worked out from its

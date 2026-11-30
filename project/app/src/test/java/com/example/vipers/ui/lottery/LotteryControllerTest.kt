@@ -774,9 +774,9 @@ class LotteryControllerTest {
             bookingEnd = 5_000L,
         )
         setupCampsiteAndController()
-        val id = lotteryRepository.addLottery(original)
+        lotteryRepository.seedLottery(original)
 
-        controller.fetchLotteryForEdit(id)
+        controller.fetchLotteryForEdit(original.id)
 
         assertTrue(controller.notAllowed)
         assertEquals("Lottery not found or you do not own it.", controller.error)
@@ -1099,7 +1099,8 @@ class LotteryControllerTest {
             ownerId = ownerId,
             campsiteId = campsiteId,
         )
-        val id = countingRepo.addLottery(original)
+        lotteryRepository.seedLottery(original)
+        val id = original.id
 
         customController.fetchLotteryForEdit(id)
         assertEquals(1, getLotteryCallCount)
@@ -1217,8 +1218,10 @@ class LotteryControllerTest {
         campsiteRepository.addCampsite(Campsite(id = "camp-foreign", ownerId = "other-owner", name = "Secret Foreign Site"))
         campsiteRepository.saveAvailability(AvailabilityCalendar("camp-1", openNights = listOf("2027-06-01")))
 
-        val id = lotteryRepository.addLottery(
+        val id = "lottery-legacy"
+        lotteryRepository.seedLottery(
             Lottery(
+                id = id,
                 ownerId = ownerId,
                 campsiteIds = listOf("camp-1", "camp-removed", "camp-foreign"),
                 nightsOffered = listOf("2027-06-01"),
@@ -1907,5 +1910,62 @@ class LotteryControllerTest {
         assertEquals(listOf(ownerId), after.ownerIds)
         assertTrue(after.pendingCampsiteIds.isEmpty())
         assertTrue(notifs.getNotificationsFor("co-owner").single().read)
+    }
+
+    @Test
+    fun deletingCampsite_andRevokedCreator_areRejectedInCreateAndEditFlows() = runTest {
+        val now = 1_000L
+        val n0 = "2027-06-01"
+        campsiteRepository.addCampsite(Campsite(id = campsiteId, ownerId = ownerId, name = "Creator Site"))
+        campsiteRepository.addCampsite(Campsite(id = "camp-del", ownerId = ownerId, name = "Deleting Site", deleting = true))
+        campsiteRepository.addCampsite(Campsite(id = "camp-co-del", ownerId = "co-owner", name = "Co Deleting", deleting = true))
+        campsiteRepository.saveAvailability(AvailabilityCalendar(campsiteId, openNights = listOf(n0)))
+        campsiteRepository.saveAvailability(AvailabilityCalendar("camp-del", openNights = listOf(n0)))
+        campsiteRepository.saveAvailability(AvailabilityCalendar("camp-co-del", openNights = listOf(n0)))
+
+        // Launching Create on a deleting campsite is rejected
+        val deletingController = LotteryController(campsiteRepository, lotteryRepository, ownerId, "camp-del")
+        deletingController.fetchCampsiteData()
+        assertNull(deletingController.campsite)
+        assertEquals("Campsite not found or you do not own it.", deletingController.error)
+
+        // Create lists neither the owner's deleting site nor another owner's deleting invitable site
+        val createController = LotteryController(campsiteRepository, lotteryRepository, ownerId, campsiteId)
+        createController.fetchCampsiteData()
+        assertEquals(listOf(campsiteId), createController.ownedCampsites.map { it.id })
+        assertTrue(createController.invitableCampsites.none { it.id == "camp-co-del" })
+
+        // Direct saveNew with a site flagged deleting concurrently surfaces transactional rejection error
+        createController.saveNew(
+            Lottery(
+                ownerId = ownerId,
+                campsiteIds = listOf("camp-del"),
+                nightsOffered = listOf(n0),
+                registrationStart = 2_000L,
+                registrationEnd = 3_000L,
+                bookingStart = 4_000L,
+                bookingEnd = 5_000L,
+            ),
+        )
+        assertFalse(createController.saved)
+        assertNotNull(createController.error)
+
+        // Revoked creator cannot load a lottery for Edit
+        val revokedId = lotteryRepository.addLottery(
+            Lottery(
+                ownerId = ownerId,
+                campsiteIds = listOf(campsiteId),
+                nightsOffered = listOf(n0),
+                registrationStart = 2_000L,
+                registrationEnd = 3_000L,
+                bookingStart = 4_000L,
+                bookingEnd = 5_000L,
+            ),
+        )
+        lotteryRepository.revokeCreatorAccess(revokedId, ownerId)
+        val revokedEdit = LotteryController(campsiteRepository, lotteryRepository, ownerId, "")
+        revokedEdit.fetchLotteryForEdit(revokedId, now = now)
+        assertTrue(revokedEdit.notAllowed)
+        assertEquals("Lottery not found or you do not own it.", revokedEdit.error)
     }
 }

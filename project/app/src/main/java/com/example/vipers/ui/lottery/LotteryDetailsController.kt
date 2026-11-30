@@ -125,26 +125,30 @@ class LotteryDetailsController(
             return waitingEntries.size >= capacity
         }
 
-    /** True if the current user is the creator who owns the original lottery configuration. */
+    /** True if the current user holds active creator access for this lottery. */
     val isCreator: Boolean
-        get() = currentUserId.isNotBlank() && lottery?.isCreatedBy(currentUserId) == true
+        get() = currentUserId.isNotBlank() && lottery?.hasCreatorAccess(currentUserId) == true
 
     /** True if the current user participates as the creator or an accepted co-owner of this lottery. */
     val isOwner: Boolean
         get() = currentUserId.isNotBlank() && lottery?.isOwnedBy(currentUserId) == true
 
-    /** True if the current user created this lottery and can draw it at [now] (US 02.05.01b). */
+    /** True if the current user created this lottery (and still has access) and can draw it at [now] (US 02.05.01b). */
     fun canDraw(now: Long = System.currentTimeMillis()): Boolean =
         isCreator && lottery?.canOwnerDraw(now) == true
 
     /** True if the current user owns [site] and can remove it from this lottery at [now]. */
     fun canRemoveCampsite(site: Campsite, now: Long = System.currentTimeMillis()): Boolean {
         val currentLottery = lottery ?: return false
-        if (currentUserId.isBlank() || site.ownerId != currentUserId) return false
+        if (currentUserId.isBlank() || site.ownerId != currentUserId || !currentLottery.isOwnedBy(currentUserId)) {
+            return false
+        }
         if (site.id !in currentLottery.campsiteIds) return false
         if (currentLottery.editBlockedReason(now) != null) return false
-        if (currentLottery.isCreatedBy(currentUserId)) {
-            return activeCampsites.any { it.ownerId == currentLottery.ownerId && it.id != site.id && !it.removed }
+        if (currentLottery.hasCreatorAccess(currentUserId)) {
+            return activeCampsites.any {
+                it.ownerId == currentLottery.ownerId && it.id != site.id && !it.removed && !it.deleting
+            }
         }
         return true
     }
@@ -625,7 +629,7 @@ class LotteryDetailsController(
             } catch (_: Exception) {
                 null
             } ?: continue
-            if (!site.removed && site.ownerId == currentUserId) {
+            if (!site.removed && !site.deleting && site.ownerId == currentUserId) {
                 invited.add(site)
             }
         }

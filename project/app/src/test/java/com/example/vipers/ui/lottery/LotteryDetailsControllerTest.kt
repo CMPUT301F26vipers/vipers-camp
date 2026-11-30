@@ -1314,4 +1314,52 @@ class LotteryDetailsControllerTest {
         assertTrue(inviteeController.isOwner)
         assertTrue(inviteeController.pendingInvitedCampsites.isEmpty())
     }
+
+    @Test
+    fun revokedCreator_losesCreatorAndOwnerPrivilegesWhileCoOwnerKeepsAccess() = runTest {
+        val now = 1_500L
+        campsiteRepository.addCampsite(Campsite(id = "camp-a", ownerId = "owner-1", name = "Site A"))
+        campsiteRepository.addCampsite(Campsite(id = "camp-b", ownerId = "owner-2", name = "Site B"))
+        val revokedShared = Lottery(
+            id = "revoked-lot",
+            ownerId = "owner-1",
+            ownerIds = listOf("owner-2"),
+            campsiteIds = listOf("camp-b"),
+            nightsOffered = listOf("2027-06-01"),
+            registrationStart = 1_000L,
+            registrationEnd = 2_000L,
+            bookingStart = 3_000L,
+            bookingEnd = 4_000L,
+            drawnAt = 1_400L,
+            creatorRevoked = true,
+        )
+        val repo = FakeLotteryRepository(
+            initialLotteries = listOf(revokedShared),
+            campsiteRepository = campsiteRepository,
+        )
+
+        val creatorController = LotteryDetailsController(
+            lotteryRepository = repo,
+            profileRepository = profileRepository,
+            lotteryId = "revoked-lot",
+            currentUserId = "owner-1",
+            campsiteRepository = campsiteRepository,
+        )
+        creatorController.fetchData()
+        assertFalse(creatorController.isCreator)
+        assertFalse(creatorController.isOwner)
+        assertFalse(creatorController.canDraw(now))
+        assertFalse(creatorController.canRemoveCampsite(campsiteRepository.getCampsite("camp-a")!!, now))
+
+        val coOwnerController = LotteryDetailsController(
+            lotteryRepository = repo,
+            profileRepository = profileRepository,
+            lotteryId = "revoked-lot",
+            currentUserId = "owner-2",
+            campsiteRepository = campsiteRepository,
+        )
+        coOwnerController.fetchData()
+        assertFalse(coOwnerController.isCreator)
+        assertTrue(coOwnerController.isOwner)
+    }
 }

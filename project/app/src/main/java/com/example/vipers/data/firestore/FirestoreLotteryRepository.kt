@@ -26,6 +26,7 @@ import com.example.vipers.domain.repository.UpdateLotteryResult
 import com.example.vipers.domain.service.NotificationService
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
@@ -54,21 +55,34 @@ class FirestoreLotteryRepository(
             ownerIds = listOf(lottery.ownerId).filter { it.isNotBlank() },
             campsiteIds = cleanCampsiteIds,
             pendingCampsiteIds = cleanPendingIds,
+            creatorRevoked = false,
         )
-        if (cleanPendingIds.isEmpty()) {
-            doc.set(normalized.toMap()).await()
-            return doc.id
-        }
-
         val now = System.currentTimeMillis()
         db.runTransaction { tx ->
+            if (cleanCampsiteIds.isEmpty()) {
+                throw IllegalStateException("Select a campsite")
+            }
+            for (cid in cleanCampsiteIds) {
+                val siteSnap = tx.get(campsites.document(cid))
+                if (!siteSnap.exists()) {
+                    throw IllegalStateException(
+                        "One or more selected campsites are no longer available or you do not own them.",
+                    )
+                }
+                val site = siteSnap.toCampsite()
+                if (site.removed || site.deleting || site.ownerId != normalized.ownerId) {
+                    throw IllegalStateException(
+                        "One or more selected campsites are no longer available or you do not own them.",
+                    )
+                }
+            }
             val invitedSites = cleanPendingIds.map { cid ->
                 val siteSnap = tx.get(campsites.document(cid))
                 if (!siteSnap.exists()) {
                     throw IllegalStateException("One or more invited campsites are no longer available.")
                 }
                 val site = siteSnap.toCampsite()
-                if (site.removed || site.ownerId == normalized.ownerId) {
+                if (site.removed || site.deleting || site.ownerId == normalized.ownerId) {
                     throw IllegalStateException("One or more invited campsites are no longer available.")
                 }
                 site
@@ -90,18 +104,58 @@ class FirestoreLotteryRepository(
     }
 
     override suspend fun getLotteriesForCampsite(campsiteId: String): List<Lottery> =
+        getLotteriesForCampsite(campsiteId, Source.DEFAULT)
+
+    override suspend fun getLotteriesForCampsiteDeletion(campsiteId: String): List<Lottery> =
+        getLotteriesForCampsite(campsiteId, Source.SERVER)
+
+    private suspend fun getLotteriesForCampsite(campsiteId: String, source: Source): List<Lottery> =
         lotteries
             .whereArrayContains("campsiteIds", campsiteId)
             .whereEqualTo("removed", false)
-            .get().await()
+            .get(source).await()
             .documents.map { it.toLottery() }
 
     override suspend fun getLotteriesWithPendingCampsite(campsiteId: String): List<Lottery> =
         lotteries
             .whereArrayContains("pendingCampsiteIds", campsiteId)
             .whereEqualTo("removed", false)
-            .get().await()
+            .get(Source.SERVER).await()
             .documents.map { it.toLottery() }
+
+    override suspend fun getLotteriesByCreator(ownerId: String): List<Lottery> {
+        if (ownerId.isBlank()) return emptyList()
+        return lotteries
+            .whereEqualTo("ownerId", ownerId)
+            .get(Source.SERVER).await()
+            .documents.map { it.toLottery() }
+            .filter { !it.removed }
+    }
+
+    override suspend fun revokeCreatorAccess(lotteryId: String, creatorId: String) {
+        if (lotteryId.isBlank() || creatorId.isBlank()) return
+        val lotteryRef = lotteries.document(lotteryId)
+        db.runTransaction { tx ->
+            val snap = tx.get(lotteryRef)
+            if (!snap.exists()) return@runTransaction
+            val lottery = snap.toLottery()
+            if (lottery.removed || !lottery.isCreatedBy(creatorId)) return@runTransaction
+            val remainingOwners = normalizeLotteryOwnerIds(
+                ownerId = lottery.ownerId,
+                candidateOwnerIds = lottery.effectiveOwnerIds,
+                creatorRevoked = true,
+            )
+            if (!lottery.creatorRevoked || snap.getStringList("ownerIds") != remainingOwners) {
+                tx.update(
+                    lotteryRef,
+                    mapOf(
+                        "creatorRevoked" to true,
+                        "ownerIds" to remainingOwners,
+                    ),
+                )
+            }
+        }.await()
+    }
 
     override suspend fun getLotteriesToDraw(now: Long): List<Lottery> =
         // only asks for undrawn lotteries and checks the dates here, so Firestore doesn't need a
@@ -118,7 +172,7 @@ class FirestoreLotteryRepository(
             val snap = tx.get(lotteryDoc)
             if (!snap.exists()) return@runTransaction false
             val lottery = snap.toLottery()
-            if (callerId != null && !lottery.isCreatedBy(callerId)) return@runTransaction false
+            if (callerId != null && !lottery.hasCreatorAccess(callerId)) return@runTransaction false
             if (!lottery.canOwnerDraw(now)) return@runTransaction false
             if (now < lottery.registrationEnd) {
                 tx.update(lotteryDoc, "registrationEnd", now)
@@ -182,7 +236,7 @@ class FirestoreLotteryRepository(
                     )
                 }
                 val campsite = campsiteSnap.toCampsite()
-                if (campsite.removed || campsite.ownerId != callerId) {
+                if (campsite.removed || campsite.deleting || campsite.ownerId != callerId) {
                     return@runTransaction AcceptInviteResult.Error(
                         "This campsite is no longer available or you do not own it.",
                     )
@@ -190,7 +244,11 @@ class FirestoreLotteryRepository(
 
                 if (campsiteId in lottery.campsiteIds) {
                     val cleanedPending = lottery.pendingCampsiteIds.filter { it != campsiteId }
-                    val updatedOwners = (lottery.effectiveOwnerIds + callerId).distinct()
+                    val updatedOwners = normalizeLotteryOwnerIds(
+                        ownerId = lottery.ownerId,
+                        candidateOwnerIds = lottery.effectiveOwnerIds + callerId,
+                        creatorRevoked = lottery.creatorRevoked,
+                    )
                     if (cleanedPending != lottery.pendingCampsiteIds || updatedOwners != lottery.ownerIds) {
                         tx.update(
                             lotteryRef,
@@ -206,7 +264,7 @@ class FirestoreLotteryRepository(
                     return@runTransaction AcceptInviteResult.AlreadyAccepted
                 }
 
-                if (campsiteId !in lottery.pendingCampsiteIds) {
+                if (lottery.creatorRevoked || campsiteId !in lottery.pendingCampsiteIds) {
                     return@runTransaction AcceptInviteResult.Error("This invitation is no longer pending.")
                 }
 
@@ -239,7 +297,11 @@ class FirestoreLotteryRepository(
                     mapOf(
                         "campsiteIds" to (lottery.campsiteIds + campsiteId).distinct(),
                         "pendingCampsiteIds" to lottery.pendingCampsiteIds.filter { it != campsiteId },
-                        "ownerIds" to (lottery.effectiveOwnerIds + callerId).distinct(),
+                        "ownerIds" to normalizeLotteryOwnerIds(
+                            ownerId = lottery.ownerId,
+                            candidateOwnerIds = lottery.effectiveOwnerIds + callerId,
+                            creatorRevoked = lottery.creatorRevoked,
+                        ),
                     ),
                 )
                 if (!invite.read) {
@@ -320,10 +382,10 @@ class FirestoreLotteryRepository(
                             "A lottery must cover at least one campsite.",
                         )
                     }
-                    if (lottery.isCreatedBy(callerId)) {
+                    if (lottery.hasCreatorAccess(callerId)) {
                         val hasCreatorSiteLeft = remainingCampsiteIds.any { cid ->
                             val site = siteById[cid]
-                            site != null && !site.removed && site.ownerId == lottery.ownerId
+                            site != null && !site.removed && !site.deleting && site.ownerId == lottery.ownerId
                         }
                         if (!hasCreatorSiteLeft) {
                             return@runTransaction RemoveCampsiteFromLotteryResult.Error(
@@ -333,10 +395,13 @@ class FirestoreLotteryRepository(
                     }
                 }
 
-                val updatedOwnerIds = (
-                    listOf(lottery.ownerId) +
-                        remainingCampsiteIds.mapNotNull { cid -> siteById[cid]?.takeIf { !it.removed }?.ownerId }
-                    ).filter { it.isNotBlank() }.distinct()
+                val updatedOwnerIds = normalizeLotteryOwnerIds(
+                    ownerId = lottery.ownerId,
+                    candidateOwnerIds = remainingCampsiteIds.mapNotNull { cid ->
+                        siteById[cid]?.takeIf { !it.removed }?.ownerId
+                    },
+                    creatorRevoked = lottery.creatorRevoked,
+                )
 
                 tx.update(
                     lotteryRef,
@@ -370,7 +435,7 @@ class FirestoreLotteryRepository(
                 }
                 val stored = snapshot.toLottery()
 
-                if (callerId.isBlank() || !stored.isCreatedBy(callerId)) {
+                if (callerId.isBlank() || !stored.hasCreatorAccess(callerId)) {
                     return@runTransaction UpdateLotteryResult.Error("You do not own this lottery")
                 }
 
@@ -395,13 +460,17 @@ class FirestoreLotteryRepository(
                 val storedCoOwnerIds = stored.effectiveOwnerIds.filter { it != stored.ownerId }.toSet()
                 val preservedCoOwnerIds = stored.campsiteIds.filter { cid ->
                     val site = siteById[cid]
-                    site != null && !site.removed && site.ownerId != stored.ownerId && site.ownerId in storedCoOwnerIds
+                    site != null &&
+                        !site.removed &&
+                        !site.deleting &&
+                        site.ownerId != stored.ownerId &&
+                        site.ownerId in storedCoOwnerIds
                 }
 
                 val creatorSubmittedIds = submittedIds.filter { it !in preservedCoOwnerIds }
                 for (cid in creatorSubmittedIds) {
                     val site = siteById[cid]
-                    if (site == null || site.removed || site.ownerId != stored.ownerId) {
+                    if (site == null || site.removed || site.deleting || site.ownerId != stored.ownerId) {
                         return@runTransaction UpdateLotteryResult.Error(
                             "One or more selected campsites are no longer available or you do not own them.",
                         )
@@ -412,13 +481,17 @@ class FirestoreLotteryRepository(
                 }
 
                 val finalCampsiteIds = (creatorSubmittedIds + preservedCoOwnerIds).distinct()
-                val finalOwnerIds = (
-                    listOf(stored.ownerId) +
-                        finalCampsiteIds.mapNotNull { cid -> siteById[cid]?.takeIf { !it.removed }?.ownerId }
-                    ).filter { it.isNotBlank() }.distinct()
+                val finalOwnerIds = normalizeLotteryOwnerIds(
+                    ownerId = stored.ownerId,
+                    candidateOwnerIds = finalCampsiteIds.mapNotNull { cid ->
+                        siteById[cid]?.takeIf { !it.removed && !it.deleting }?.ownerId
+                    },
+                    creatorRevoked = stored.creatorRevoked,
+                )
 
                 val retainedPending = stored.pendingCampsiteIds.filter { cid ->
-                    cid !in finalCampsiteIds && siteById[cid]?.let { !it.removed && it.ownerId != stored.ownerId } == true
+                    cid !in finalCampsiteIds &&
+                        siteById[cid]?.let { !it.removed && !it.deleting && it.ownerId != stored.ownerId } == true
                 }
                 val addedPending = requestedPendingIds.filter { cid ->
                     cid !in finalCampsiteIds && cid !in stored.pendingCampsiteIds
@@ -426,7 +499,7 @@ class FirestoreLotteryRepository(
                 val addedPendingSites = mutableListOf<Campsite>()
                 for (cid in addedPending) {
                     val site = siteById[cid]
-                    if (site == null || site.removed || site.ownerId == stored.ownerId) {
+                    if (site == null || site.removed || site.deleting || site.ownerId == stored.ownerId) {
                         return@runTransaction UpdateLotteryResult.Error(
                             "One or more invited campsites are no longer available.",
                         )
@@ -958,6 +1031,7 @@ fun Lottery.toMap(): Map<String, Any?> = mapOf(
     "winnersCount" to winnersCount,
     "waitlistCapacity" to waitlistCapacity,
     "drawnAt" to drawnAt,
+    "creatorRevoked" to creatorRevoked,
     "removed" to removed,
     "waitingUserIds" to waitingUserIds,
     "entriesVersion" to entriesVersion,
@@ -969,9 +1043,9 @@ fun Lottery.toMap(): Map<String, Any?> = mapOf(
 
 /**
  * The fields an owner can edit directly in a lottery (US 02.04.02, 02.04.06).
- * Leaving out id, ownerId, ownerIds, pendingCampsiteIds, drawnAt, removed, waitingUserIds,
- * entriesVersion, and draw metadata preserves their saved values in Firestore unless updated
- * explicitly in a transaction.
+ * Leaving out id, ownerId, ownerIds, pendingCampsiteIds, drawnAt, creatorRevoked, removed,
+ * waitingUserIds, entriesVersion, and draw metadata preserves their saved values in Firestore
+ * unless updated explicitly in a transaction.
  */
 fun Lottery.toEditableFields(): Map<String, Any?> = mapOf(
     "campsiteIds" to campsiteIds.filter { it.isNotBlank() }.distinct(),
@@ -985,12 +1059,25 @@ fun Lottery.toEditableFields(): Map<String, Any?> = mapOf(
     "waitlistCapacity" to waitlistCapacity,
 )
 
+/**
+ * Computes normalized participating [Lottery.ownerIds], including [ownerId] unless [creatorRevoked]
+ * is true, while keeping all remaining non-blank co-owner IDs distinct.
+ */
+internal fun normalizeLotteryOwnerIds(
+    ownerId: String,
+    candidateOwnerIds: Iterable<String>,
+    creatorRevoked: Boolean,
+): List<String> = if (creatorRevoked) {
+    candidateOwnerIds.filter { it.isNotBlank() && it != ownerId }.distinct()
+} else {
+    (listOf(ownerId) + candidateOwnerIds).filter { it.isNotBlank() }.distinct()
+}
+
 /** Builds a lottery from its Firestore document. Missing fields get the model's defaults. */
 fun DocumentSnapshot.toLottery(): Lottery {
     val owner = getString("ownerId") ?: ""
-    val normalizedOwners = (listOf(owner) + getStringList("ownerIds"))
-        .filter { it.isNotBlank() }
-        .distinct()
+    val creatorRevoked = getBoolean("creatorRevoked") ?: false
+    val normalizedOwners = normalizeLotteryOwnerIds(owner, getStringList("ownerIds"), creatorRevoked)
     return Lottery(
         id = id,
         ownerId = owner,
@@ -1006,6 +1093,7 @@ fun DocumentSnapshot.toLottery(): Lottery {
         winnersCount = getInt("winnersCount") ?: 1,
         waitlistCapacity = getInt("waitlistCapacity"),
         drawnAt = getLong("drawnAt"),
+        creatorRevoked = creatorRevoked,
         removed = getBoolean("removed") ?: false,
         waitingUserIds = getStringList("waitingUserIds"),
         entriesVersion = getLong("entriesVersion") ?: 0L,

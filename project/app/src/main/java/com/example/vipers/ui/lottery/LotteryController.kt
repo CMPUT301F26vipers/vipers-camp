@@ -230,7 +230,7 @@ class LotteryController(
         try {
             val result = campsiteRepository.getCampsite(campsiteId)
             if (selectionVersion != version) return
-            if (result == null || result.removed || result.ownerId != ownerId) {
+            if (result == null || result.removed || result.deleting || result.ownerId != ownerId) {
                 campsite = null
                 availability = null
                 ownedCampsites = emptyList()
@@ -309,7 +309,7 @@ class LotteryController(
         try {
             val stored = lotteryRepository.getLottery(lotteryId)
             if (selectionVersion != version) return
-            if (stored == null || !stored.isCreatedBy(ownerId)) {
+            if (stored == null || !stored.hasCreatorAccess(ownerId)) {
                 notAllowed = true
                 error = "Lottery not found or you do not own it."
                 return
@@ -575,12 +575,12 @@ class LotteryController(
 
     private suspend fun loadActiveOwnedCampsites(): List<Campsite> =
         campsiteRepository.getCampsitesByOwner(ownerId)
-            .filter { it.ownerId == ownerId && !it.removed }
+            .filter { it.ownerId == ownerId && !it.removed && !it.deleting }
             .distinctBy { it.id }
 
     private suspend fun loadInvitableCampsites(): List<Campsite> =
         campsiteRepository.getAllCampsites()
-            .filter { !it.removed && it.ownerId != ownerId && it.id.isNotBlank() }
+            .filter { !it.removed && !it.deleting && it.ownerId != ownerId && it.id.isNotBlank() }
             .distinctBy { it.id }
 
     private fun orderedSelectedCampsiteIds(): List<String> {
@@ -650,7 +650,7 @@ class LotteryController(
     private suspend fun verifyOwnershipAndActive(campsiteIds: List<String>): String? {
         for (cid in campsiteIds) {
             val current = campsiteRepository.getCampsite(cid)
-            if (current == null || current.removed || current.ownerId != ownerId) {
+            if (current == null || current.removed || current.deleting || current.ownerId != ownerId) {
                 return "One or more selected campsites are no longer available or you do not own them."
             }
         }
@@ -660,7 +660,7 @@ class LotteryController(
     private suspend fun verifyInvitableActive(inviteIds: List<String>): String? {
         for (cid in inviteIds) {
             val current = campsiteRepository.getCampsite(cid)
-            if (current == null || current.removed || current.ownerId == ownerId) {
+            if (current == null || current.removed || current.deleting || current.ownerId == ownerId) {
                 return "One or more invited campsites are no longer available."
             }
         }

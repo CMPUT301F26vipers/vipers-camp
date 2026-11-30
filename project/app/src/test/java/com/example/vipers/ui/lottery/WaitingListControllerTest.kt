@@ -439,4 +439,40 @@ class WaitingListControllerTest {
         assertTrue(controller.names.isEmpty())
         assertEquals(0, nameLookupCallsForAisha)
     }
+
+    @Test
+    fun watch_whenCreatorAccessRevokedWhileOpen_revokesCreatorWhileCoOwnerRetainsAccess() = runTest {
+        val shared = lottery.copy(
+            ownerIds = listOf("owner-priya", "co-owner-dan"),
+            campsiteIds = listOf("hinton", "dans-site"),
+            drawnAt = 1_806_650_000_000L,
+        )
+        val backing = FakeLotteryRepository(
+            initialLotteries = listOf(shared),
+            initialEntries = listOf(entry("sam", joinedAt = 1_000, status = EntryStatus.WON)),
+        )
+        var creatorSubscriptionsCancelled = false
+        val trackingRepo = object : LotteryRepository by backing {
+            override fun observeEntries(lotteryId: String): Flow<List<LotteryEntry>> =
+                backing.observeEntries(lotteryId).onCompletion {
+                    creatorSubscriptionsCancelled = true
+                }
+        }
+        val creatorController = controllerFor(trackingRepo, currentUserId = "owner-priya")
+        val coOwnerController = controllerFor(backing, currentUserId = "co-owner-dan")
+        assertTrue(creatorController.hasAccess)
+        assertTrue(coOwnerController.hasAccess)
+
+        backing.revokeCreatorAccess(lotteryId, "owner-priya")
+
+        assertTrue(creatorSubscriptionsCancelled)
+        assertFalse(creatorController.hasAccess)
+        assertNull(creatorController.lottery)
+        assertTrue(creatorController.entries.isEmpty())
+        assertEquals("You do not have permission to view this waiting list.", creatorController.error)
+
+        assertTrue(coOwnerController.hasAccess)
+        assertEquals(listOf("sam"), coOwnerController.entries.map { it.userId })
+        assertEquals("Sam Patel", coOwnerController.names["sam"])
+    }
 }

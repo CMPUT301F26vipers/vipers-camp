@@ -30,6 +30,7 @@ import kotlin.math.roundToInt
  * @property lng Longitude from Find location, or null if not set.
  * @property ratingSum Total of all star ratings, used to work out the average.
  * @property ratingCount Number of ratings received.
+ * @property deleting True while removal cleanup is in progress; prevents new lottery attachment.
  * @property removed True once an admin removes it; removed campsites are hidden.
  */
 data class Campsite(
@@ -49,6 +50,7 @@ data class Campsite(
     val lng: Double? = null,
     val ratingSum: Int = 0,
     val ratingCount: Int = 0,
+    val deleting: Boolean = false,
     val removed: Boolean = false,
 ) {
     /** True if the owner has written rules; an empty or blank [rules] means none (T-11). */
