@@ -1,7 +1,8 @@
 /*
  * CampsiteDetailsScreen.kt
  * The entrant's view of one campsite (mockups E05 and E05b, US 01.01.05, US 01.01.06), opened by
- * tapping a search result on Home: all its details, the lottery they can join with its registration
+ * tapping a search result on Home: all its details, the lottery they can join
+ * with its registration
  * deadline, and an action to join the waiting list. A winner's Reserve button opens the Reserve
  * screen (US 01.04.01). Entrants with a completed stay can rate the campsite (mockup E09,
  * US 01.13.01). CampsiteDetailsController loads the data.
@@ -9,10 +10,12 @@
  */
 package com.example.vipers.ui.campsites
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,10 +23,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,6 +54,7 @@ import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.ui.common.FullPhoto
 import com.example.vipers.ui.common.TopBar
+import com.example.vipers.ui.theme.Border
 import com.example.vipers.ui.theme.Divider
 import com.example.vipers.ui.theme.GreenFill
 import com.example.vipers.ui.theme.Primary
@@ -64,6 +72,7 @@ import com.example.vipers.ui.theme.TextMuted
  * @param onReserve Called with the won lottery's ID when tapping Reserve (US 01.04.01).
  * @param controller ViewModel that loads the campsite and its active lottery.
  * @param rateController ViewModel that manages rating eligibility and submission (US 01.13.01).
+ * @param isAdmin True if viewed by an admin, enabling rating removal (US 03.09.01).
  */
 @Composable
 fun CampsiteDetailsScreen(
@@ -75,8 +84,10 @@ fun CampsiteDetailsScreen(
         viewModel(factory = CampsiteDetailsController.factory(campsiteId)),
     rateController: RateCampsiteController =
         viewModel(factory = RateCampsiteController.factory(campsiteId)),
+    isAdmin: Boolean = false,
 ) {
     var showRateDialog by remember { mutableStateOf(false) }
+    var ratingToRemove by remember { mutableStateOf<CampsiteRatingItem?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -121,7 +132,10 @@ fun CampsiteDetailsScreen(
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
-                    Text(campsite.summaryText(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        campsite.summaryText(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -154,6 +168,60 @@ fun CampsiteDetailsScreen(
                 CampsiteDetails(campsite, showSummary = false)
                 CampsiteMapButton(campsite, Modifier.fillMaxWidth())
 
+                if (isAdmin) {
+                    AdminRatingsSection(
+                        ratings = controller.ratings,
+                        onRemoveRating = { ratingToRemove = it },
+                    )
+                }
+
+                if (ratingToRemove != null) {
+                    AlertDialog(
+                        onDismissRequest = { ratingToRemove = null },
+                        title = {
+                            Text(
+                                "Remove rating?",
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("dialog_remove_rating_title"),
+                            )
+                        },
+                        text = {
+                            Text(
+                                "Are you sure you want to remove this rating? The campsite's " +
+                                    "average rating will be updated.",
+                                modifier = Modifier.testTag("dialog_remove_rating_text"),
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    val target = ratingToRemove
+                                    if (target != null) {
+                                        controller.removeRating(target.userId)
+                                        ratingToRemove = null
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                ),
+                                modifier = Modifier.testTag("confirm_remove_rating_button"),
+                            ) {
+                                Text("Remove")
+                            }
+                        },
+                        dismissButton = {
+                            OutlinedButton(
+                                onClick = { ratingToRemove = null },
+                                modifier = Modifier.testTag("cancel_remove_rating_button"),
+                            ) {
+                                Text("Cancel")
+                            }
+                        },
+                        modifier = Modifier.testTag("dialog_remove_rating"),
+                    )
+                }
+
                 if (showRateDialog) {
                     RateCampsiteDialog(
                         campsiteName = campsite.name,
@@ -164,6 +232,96 @@ fun CampsiteDetailsScreen(
                         },
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Displays campsite ratings with Remove actions for admins (US 03.09.01). */
+@Composable
+private fun AdminRatingsSection(
+    ratings: List<CampsiteRatingItem>,
+    onRemoveRating: (CampsiteRatingItem) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_ratings_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Ratings",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.testTag("admin_ratings_title"),
+        )
+
+        if (ratings.isEmpty()) {
+            Text(
+                text = "No ratings yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextMuted,
+                modifier = Modifier
+                    .padding(vertical = 4.dp)
+                    .testTag("no_ratings_text"),
+            )
+        } else {
+            for (item in ratings) {
+                AdminRatingItemCard(
+                    rating = item,
+                    onRemove = { onRemoveRating(item) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminRatingItemCard(
+    rating: CampsiteRatingItem,
+    onRemove: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("rating_item_${rating.userId}"),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, color = Border),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(12.dp)
+                .fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = rating.authorName.ifBlank { "Anonymous" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("rating_author_${rating.userId}"),
+                )
+                Text(
+                    text = "★ ${rating.stars} / 5",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFF5A623),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.testTag("rating_stars_${rating.userId}"),
+                )
+            }
+
+            Button(
+                onClick = onRemove,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("button_remove_rating_${rating.userId}"),
+            ) {
+                Text("Remove")
             }
         }
     }
