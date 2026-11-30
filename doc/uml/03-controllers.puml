@@ -33,6 +33,7 @@ package "app (dependency injection)" {
     lotteryRepository: LotteryRepository
     reservationRepository: ReservationRepository
     notificationRepository: NotificationRepository
+    ratingRepository: RatingRepository
     deviceIdentityManager: DeviceIdentityManager
     lotteryDrawer: LotteryDrawer
     drawAndNotifyWorker: DrawAndNotifyWorker
@@ -114,6 +115,20 @@ package "controllers (ViewModels)" {
     isFull: Boolean
     canJoin: Boolean
     suspend fetchData(now: Long)
+  }
+
+  class RateCampsiteController <<ViewModel>> {
+    canRate: Boolean
+    existingRating: Rating?
+    selectedStars: Int
+    loading: Boolean
+    submitting: Boolean
+    loadError: String?
+    saveError: String?
+    isSubmitted: Boolean
+    suspend fetchData(today: LocalDate)
+    selectStars(stars: Int)
+    suspend saveRating(): Boolean
   }
 
   class MyCampsitesController <<ViewModel>> {
@@ -383,6 +398,8 @@ CampsiteSearchController ..> QrScanResult
 CampsiteSearchController ..> Campsite : idFromQrLink()
 CampsiteDetailsController ..> CampsiteRepository
 CampsiteDetailsController ..> LotteryRepository
+RateCampsiteController ..> RatingRepository
+RateCampsiteController ..> ReservationRepository
 MyCampsitesController ..> CampsiteRepository
 CampsiteController ..> CampsiteRepository
 OwnerCampsiteController ..> CampsiteRepository

@@ -1,0 +1,78 @@
+/*
+ * FirestoreRatingRepository.kt
+ * The real RatingRepository: saves and loads campsite ratings in the Firestore "ratings"
+ * collection (Repository pattern, US 01.13.01).
+ * Known issues: none.
+ */
+package com.example.vipers.data.firestore
+
+import com.example.vipers.domain.model.Rating
+import com.example.vipers.domain.repository.RatingRepository
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.tasks.await
+
+/** Stores ratings in Firestore. */
+class FirestoreRatingRepository(
+    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
+) : RatingRepository {
+
+    private val ratings = db.collection("ratings")
+    private val campsites = db.collection("campsites")
+
+    override suspend fun getRating(campsiteId: String, userId: String): Rating? {
+        val docId = Rating.docId(campsiteId, userId)
+        val snap = ratings.document(docId).get().await()
+        return if (snap.exists()) snap.toRating() else null
+    }
+
+    override suspend fun rateCampsite(campsiteId: String, userId: String, stars: Int): Rating {
+        require(stars in 1..5) { "Stars must be between 1 and 5" }
+        val docId = Rating.docId(campsiteId, userId)
+        val ratingDoc = ratings.document(docId)
+        val campsiteDoc = campsites.document(campsiteId)
+
+        return db.runTransaction { tx ->
+            val ratingSnap = tx.get(ratingDoc)
+            val campsiteSnap = tx.get(campsiteDoc)
+
+            val currentSum = (campsiteSnap.getLong("ratingSum") ?: 0L).toInt()
+            val currentCount = (campsiteSnap.getLong("ratingCount") ?: 0L).toInt()
+
+            val (newSum, newCount) = if (ratingSnap.exists()) {
+                val oldStars = (ratingSnap.getLong("stars") ?: 0L).toInt()
+                (currentSum - oldStars + stars) to currentCount
+            } else {
+                (currentSum + stars) to (currentCount + 1)
+            }
+
+            val rating = Rating(
+                id = docId,
+                campsiteId = campsiteId,
+                userId = userId,
+                stars = stars,
+            )
+
+            tx.set(ratingDoc, rating.toMap())
+            if (campsiteSnap.exists()) {
+                tx.update(campsiteDoc, mapOf("ratingSum" to newSum, "ratingCount" to newCount))
+            }
+            rating
+        }.await()
+    }
+
+    override suspend fun getRatingsForCampsite(campsiteId: String): List<Rating> =
+        ratings.whereEqualTo("campsiteId", campsiteId)
+            .get()
+            .await()
+            .documents
+            .map { it.toRating() }
+}
+
+/** Turns a Firestore document into a [Rating]. */
+fun DocumentSnapshot.toRating(): Rating = Rating(
+    id = id,
+    campsiteId = getString("campsiteId") ?: "",
+    userId = getString("userId") ?: "",
+    stars = (getLong("stars") ?: 5L).toInt(),
+)

@@ -3,7 +3,8 @@
  * The Reservations tab (mockup E14), with Active and Past tabs. The Active tab lists the entrant's
  * confirmed reservations whose check-out is today or later, soonest first (US 01.06.01). The Past
  * tab lists completed stays, cancelled, and rejected reservations, most recent first (mockup E14b,
- * US 01.06.02). Tapping one opens its details (mockup E15).
+ * US 01.06.02). Completed stays can be rated (mockup E09, US 01.13.01). Tapping a row opens its
+ * details (mockup E15).
  * Known issues: the grey square stands in for the campsite's photo until images are added
  * (US 02.01.02b).
  */
@@ -28,10 +29,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +56,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.vipers.R
 import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.model.ReservationStatus
+import com.example.vipers.ui.campsites.RateCampsiteController
+import com.example.vipers.ui.campsites.RateCampsiteDialog
 import com.example.vipers.ui.common.TopBar
 import com.example.vipers.ui.theme.Border
 import com.example.vipers.ui.theme.Divider
@@ -82,6 +87,7 @@ fun MyReservationsScreen(
     controller: ReservationController = viewModel(factory = ReservationController.Factory),
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MyReservationsTab.ACTIVE) }
+    var reservationToRate by remember { mutableStateOf<Reservation?>(null) }
 
     // reloads every time the screen is shown again: coming back from the details screen (so a
     // cancelled stay leaves the list) or bringing the app back from the background
@@ -123,7 +129,25 @@ fun MyReservationsScreen(
 
         when (selectedTab) {
             MyReservationsTab.ACTIVE -> ActiveTab(controller, onOpenReservation)
-            MyReservationsTab.PAST -> PastTab(controller, onOpenReservation)
+            MyReservationsTab.PAST -> PastTab(
+                controller = controller,
+                onOpenReservation = onOpenReservation,
+                onRateReservation = { reservationToRate = it },
+            )
+        }
+
+        reservationToRate?.let { res ->
+            RateCampsiteDialog(
+                campsiteName = res.campsiteName,
+                controller = viewModel(
+                    key = "rate_${res.campsiteId}",
+                    factory = RateCampsiteController.factory(res.campsiteId),
+                ),
+                onDismiss = {
+                    reservationToRate = null
+                    controller.loadMyReservations()
+                },
+            )
         }
     }
 }
@@ -179,9 +203,16 @@ private fun ActiveTab(controller: ReservationController, onOpenReservation: (Str
     }
 }
 
-/** The Past tab: a loading indicator, a message, or the list of reservations (US 01.06.02). */
+/**
+ * The Past tab: a loading indicator, a message, or the list of reservations
+ * (US 01.06.02, US 01.13.01).
+ */
 @Composable
-private fun PastTab(controller: ReservationController, onOpenReservation: (String) -> Unit) {
+private fun PastTab(
+    controller: ReservationController,
+    onOpenReservation: (String) -> Unit,
+    onRateReservation: (Reservation) -> Unit,
+) {
     val today = LocalDate.now()
     when {
         controller.isLoading ->
@@ -196,11 +227,13 @@ private fun PastTab(controller: ReservationController, onOpenReservation: (Strin
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(controller.myPast, key = { it.id }) { reservation ->
-                    val statusOverride = if (reservation.isCompleted(today)) "Completed" else null
+                    val canRate = reservation.isCompleted(today)
+                    val statusOverride = if (canRate) "Completed" else null
                     MyReservationItem(
                         reservation = reservation,
                         onClick = { onOpenReservation(reservation.id) },
                         statusOverride = statusOverride,
+                        onRate = if (canRate) { { onRateReservation(reservation) } } else null,
                     )
                 }
             }
@@ -228,6 +261,7 @@ private fun MyReservationItem(
     reservation: Reservation,
     onClick: () -> Unit,
     statusOverride: String? = null,
+    onRate: (() -> Unit)? = null,
 ) {
     Surface(
         onClick = onClick,
@@ -238,39 +272,57 @@ private fun MyReservationItem(
         shape = Shapes.medium,
         border = BorderStroke(1.dp, Border),
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
         ) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .background(GreenFillStrong, Shapes.small),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = reservation.campsiteName,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .background(GreenFillStrong, Shapes.small),
                 )
-                Text(
-                    text = formatStayDates(reservation.checkIn, reservation.checkOut) +
-                        " · " + formatGuests(reservation.groupSize),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = reservation.campsiteName,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = formatStayDates(reservation.checkIn, reservation.checkOut) +
+                            " · " + formatGuests(reservation.groupSize),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                StatusChip(reservation.status, labelOverride = statusOverride)
+                Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
             }
-            StatusChip(reservation.status, labelOverride = statusOverride)
-            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null)
+            if (onRate != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        onClick = onRate,
+                        modifier = Modifier.testTag("button_rate_campsite"),
+                    ) {
+                        Text("Rate", color = Primary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
         }
     }
 }
 
-/** A small rounded label with the status: green for Confirmed, red for Rejected, grey otherwise. */
 @Composable
 internal fun StatusChip(status: ReservationStatus, labelOverride: String? = null) {
     val (textColor, fill) = when (status) {
