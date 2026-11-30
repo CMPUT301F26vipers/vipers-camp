@@ -295,10 +295,13 @@ class PostReviewTest {
         // Both reviews are displayed with authors, stars, and text
         composeRule.onNodeWithText("Bob Jones").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Bob's review: Best camping experience ever!")
+            .performScrollTo()
             .assertIsDisplayed()
 
         composeRule.onNodeWithText("Alice Smith").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Alice's review: Peaceful and quiet.").assertIsDisplayed()
+        composeRule.onNodeWithText("Alice's review: Peaceful and quiet.")
+            .performScrollTo()
+            .assertIsDisplayed()
 
         // Verify ordering in controller (newest first)
         assertEquals("Bob Jones", controller.reviews[0].authorName)
