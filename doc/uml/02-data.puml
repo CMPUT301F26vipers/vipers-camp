@@ -28,6 +28,7 @@ package "domain.repository" {
     suspend setPhoto(id: String, newImage: ImageAsset?, oldImageId: String?): String?
     suspend deleteProfile(id: String, imageId: String?)
     suspend getDisplayName(id: String): String
+    suspend clearImageIfMatches(id: String, imageId: String)
   }
 
   interface CampsiteRepository {
@@ -39,6 +40,7 @@ package "domain.repository" {
     suspend getAllCampsites(): List<Campsite>
     suspend getAvailability(campsiteId: String): AvailabilityCalendar
     suspend saveAvailability(calendar: AvailabilityCalendar)
+    suspend clearImageIfMatches(campsiteId: String, imageId: String)
   }
 
   interface LotteryRepository {
@@ -183,6 +185,7 @@ package "data.fake" {
   }
   class FakeCampsiteRepository {
     initial: List<Campsite>
+    images: ImageRepository?
   }
   class FakeLotteryRepository {
     initialLotteries: List<Lottery>
@@ -206,6 +209,7 @@ package "data.fake" {
 FirestoreProfileRepository ..|> ProfileRepository
 FakeProfileRepository ..> ImageRepository : saves and deletes photos
 FirestoreCampsiteRepository ..|> CampsiteRepository
+FakeCampsiteRepository ..> ImageRepository : clears and deletes photos
 FirestoreLotteryRepository ..|> LotteryRepository
 FirestoreReservationRepository ..|> ReservationRepository
 FirestoreNotificationRepository ..|> NotificationRepository

@@ -69,6 +69,19 @@ class FirestoreProfileRepository(
         if (imageId != null) batch.delete(db.collection("images").document(imageId))
         batch.commit()
     }
+
+    override suspend fun clearImageIfMatches(id: String, imageId: String) {
+        val profileRef = collection.document(id)
+        val imageRef = db.collection("images").document(imageId)
+        db.runTransaction { tx ->
+            val snap = tx.get(profileRef)
+            if (snap.exists() && snap.getString("imageId") == imageId) {
+                tx.update(profileRef, "imageId", null)
+            }
+            tx.delete(imageRef)
+            null
+        }.await()
+    }
 }
 
 /** Turns a profile into the fields saved in its Firestore document. */

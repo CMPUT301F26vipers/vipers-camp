@@ -15,6 +15,7 @@ package com.example.vipers.domain.service
 
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
+import com.example.vipers.domain.model.ImageAsset
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.repository.CampsiteRepository
@@ -138,6 +139,20 @@ class DeletionService(
         )
         if (cleanup is RemoveCampsiteFromLotteryResult.Error) {
             throw IllegalStateException("Unable to remove campsite from shared lottery.")
+        }
+    }
+
+    /**
+     * Removes [image] (US 03.03.01): for campsite and profile images, atomically clears the
+     * owner's `imageId` if it still matches [image.id] and deletes [image.id] (including outdated
+     * or orphaned images).
+     */
+    suspend fun removeImage(image: ImageAsset) {
+        if (image.id.isBlank()) return
+        when (image.ownerType) {
+            ImageAsset.OWNER_CAMPSITE -> campsiteRepository.clearImageIfMatches(image.ownerId, image.id)
+            ImageAsset.OWNER_PROFILE -> profileRepository.clearImageIfMatches(image.ownerId, image.id)
+            else -> imageRepository.deleteImage(image.id)
         }
     }
 

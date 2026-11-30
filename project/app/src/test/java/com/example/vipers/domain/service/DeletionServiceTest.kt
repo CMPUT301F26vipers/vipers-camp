@@ -26,6 +26,8 @@ import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.AcceptInviteResult
+import com.example.vipers.domain.repository.CampsiteRepository
+import com.example.vipers.domain.repository.ImageRepository
 import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.ProfileRepository
 import com.example.vipers.domain.repository.RemoveCampsiteFromLotteryResult
@@ -64,6 +66,7 @@ class DeletionServiceTest {
             Campsite(id = "sams-lake", ownerId = "sam", name = "Sam's Lake"),
             Campsite(id = "alex-site", ownerId = "alex", name = "Alex's Site"),
         ),
+        images,
     )
     private val lotteries = FakeLotteryRepository(
         initialLotteries = listOf(
@@ -637,5 +640,149 @@ class DeletionServiceTest {
         assertEquals(listOf("alex-site"), racedLottery.campsiteIds)
         assertEquals(listOf("alex"), racedLottery.ownerIds)
         assertTrue(racedLottery.pendingCampsiteIds.isEmpty())
+    }
+
+    @Test
+    fun removeImage_currentlyReferencedCampsiteImage_clearsReferencePreservesFieldsAndDeletesImage() = runBlocking {
+        val siteImage = images.getImage("site-photo")!!
+        val originalSite = campsites.getCampsite("sams-site")!!
+
+        service.removeImage(siteImage)
+
+        val updatedSite = campsites.getCampsite("sams-site")!!
+        assertNull(updatedSite.imageId)
+        assertEquals(originalSite.name, updatedSite.name)
+        assertEquals(originalSite.ownerId, updatedSite.ownerId)
+        assertEquals(originalSite.maxOccupancy, updatedSite.maxOccupancy)
+        assertFalse(updatedSite.removed)
+        assertNull(images.getImage("site-photo"))
+    }
+
+    @Test
+    fun removeImage_currentlyReferencedProfileImage_clearsReferencePreservesFieldsAndDeletesImage() = runBlocking {
+        val profileImage = images.getImage("sam-photo")!!
+        val originalProfile = profiles.getProfile("sam")!!
+
+        service.removeImage(profileImage)
+
+        val updatedProfile = profiles.getProfile("sam")!!
+        assertNull(updatedProfile.imageId)
+        assertEquals(originalProfile.name, updatedProfile.name)
+        assertEquals(originalProfile.notificationsEnabled, updatedProfile.notificationsEnabled)
+        assertNull(images.getImage("sam-photo"))
+    }
+
+    @Test
+    fun removeImage_oldImage_deletesOnlyOldImageWithoutAffectingNewerPhoto() = runBlocking {
+        val newerPhoto = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "sam", ImageAsset.OWNER_CAMPSITE, "sams-site", "Sam's Site", now + 1000L,
+        ).copy(id = "new-site-photo")
+        images.addImage(newerPhoto)
+        campsites.updateCampsite(campsites.getCampsite("sams-site")!!.copy(imageId = "new-site-photo"))
+
+        val oldPhoto = images.getImage("site-photo")!!
+        service.removeImage(oldPhoto)
+
+        assertNull(images.getImage("site-photo"))
+        assertNotNull(images.getImage("new-site-photo"))
+        assertEquals("new-site-photo", campsites.getCampsite("sams-site")!!.imageId)
+    }
+
+    @Test
+    fun removeImage_orphanedImage_deletesOnlyTargetImage() = runBlocking {
+        val orphan = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "ghost", ImageAsset.OWNER_CAMPSITE, "missing-site", "Ghost", now,
+        ).copy(id = "orphan-photo")
+        images.addImage(orphan)
+
+        service.removeImage(orphan)
+
+        assertNull(images.getImage("orphan-photo"))
+        assertNotNull(images.getImage("site-photo"))
+        assertNotNull(images.getImage("sam-photo"))
+    }
+
+    @Test
+    fun removeImage_whenClearingOwnerReferenceFails_doesNotDeleteImage() = runBlocking {
+        val failingCampsites = object : CampsiteRepository by campsites {
+            override suspend fun clearImageIfMatches(campsiteId: String, imageId: String) {
+                throw IOException("transaction failed")
+            }
+        }
+        val failingService = DeletionService(
+            profiles, failingCampsites, lotteries, reservations, images,
+            NotificationService(notifications, failingCampsites, profiles, lotteries),
+        )
+
+        try {
+            failingService.removeImage(images.getImage("site-photo")!!)
+            fail("expected IOException")
+        } catch (_: IOException) {
+            // expected
+        }
+
+        assertNotNull(images.getImage("site-photo"))
+        assertEquals("site-photo", campsites.getCampsite("sams-site")!!.imageId)
+        assertTrue(images.deletedIds.isEmpty())
+    }
+
+    @Test
+    fun removeImage_whenDeleteImageFails_retryCompletesRemoval() = runBlocking {
+        var failOnce = true
+        val flakyImages = object : ImageRepository by images {
+            override suspend fun deleteImage(id: String) {
+                if (failOnce) {
+                    failOnce = false
+                    throw IOException("delete failed")
+                }
+                images.deleteImage(id)
+            }
+        }
+        val flakyCampsites = FakeCampsiteRepository(campsites.getAllCampsites(), flakyImages)
+        val flakyService = DeletionService(
+            profiles, flakyCampsites, lotteries, reservations, flakyImages,
+            NotificationService(notifications, flakyCampsites, profiles, lotteries),
+        )
+        val siteImage = images.getImage("site-photo")!!
+
+        try {
+            flakyService.removeImage(siteImage)
+            fail("expected IOException")
+        } catch (_: IOException) {
+            // expected
+        }
+        assertNull(flakyCampsites.getCampsite("sams-site")!!.imageId)
+        assertNotNull(images.getImage("site-photo"))
+
+        flakyService.removeImage(siteImage)
+        assertNull(images.getImage("site-photo"))
+        assertNull(flakyCampsites.getCampsite("sams-site")!!.imageId)
+    }
+
+    @Test
+    fun removeImage_concurrentPhotoReplacement_leavesReplacementPhotoIntact() = runBlocking {
+        val replacement = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "sam", ImageAsset.OWNER_CAMPSITE, "sams-site", "Sam's Site", now + 2000L,
+        ).copy(id = "replacement-photo")
+        images.addImage(replacement)
+
+        // Simulate concurrent replacement happening before clearImageIfMatches runs
+        val racingCampsites = object : CampsiteRepository by campsites {
+            override suspend fun clearImageIfMatches(campsiteId: String, imageId: String) {
+                val current = campsites.getCampsite(campsiteId)!!
+                campsites.updateCampsite(current.copy(imageId = "replacement-photo"))
+                campsites.clearImageIfMatches(campsiteId, imageId)
+            }
+        }
+        val racingService = DeletionService(
+            profiles, racingCampsites, lotteries, reservations, images,
+            NotificationService(notifications, racingCampsites, profiles, lotteries),
+        )
+
+        racingService.removeImage(images.getImage("site-photo")!!)
+
+        assertNull(images.getImage("site-photo"))
+        assertNotNull(images.getImage("replacement-photo"))
+        assertEquals("replacement-photo", campsites.getCampsite("sams-site")!!.imageId)
     }
 }
