@@ -452,7 +452,7 @@ class CampsiteDetailsControllerTest {
             stars = 5,
             reviewText = "A wonderful campsite!",
             createdAt = 1000L,
-            removed = false,
+            reviewRemoved = false,
         )
         val removedReview = Rating(
             id = "hinton_user2",
@@ -461,7 +461,7 @@ class CampsiteDetailsControllerTest {
             stars = 1,
             reviewText = "Violated terms review",
             createdAt = 2000L,
-            removed = true,
+            reviewRemoved = true,
         )
         val ratingOnlyNoText = Rating(
             id = "hinton_user3",
@@ -470,7 +470,7 @@ class CampsiteDetailsControllerTest {
             stars = 4,
             reviewText = null,
             createdAt = 3000L,
-            removed = false,
+            reviewRemoved = false,
         )
         val blankTextReview = Rating(
             id = "hinton_user4",
@@ -479,7 +479,7 @@ class CampsiteDetailsControllerTest {
             stars = 3,
             reviewText = "   ",
             createdAt = 4000L,
-            removed = false,
+            reviewRemoved = false,
         )
         val ratingRepo = FakeRatingRepository(
             initial = listOf(valid, removedReview, ratingOnlyNoText, blankTextReview)
@@ -527,11 +527,59 @@ class CampsiteDetailsControllerTest {
     }
 
     @Test
+    fun fetchRemoveReview_success_removesReviewFromReviewsList() = runBlocking {
+        val rating = Rating(
+            id = "hinton_user-1",
+            campsiteId = "hinton",
+            userId = "user-1",
+            stars = 4,
+            reviewText = "Inappropriate review text",
+            createdAt = 1000L,
+        )
+        val ratingRepo = FakeRatingRepository(initial = listOf(rating))
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = ratingRepo,
+        )
+
+        controller.fetchData(now)
+        assertEquals(1, controller.reviews.size)
+
+        val success = controller.fetchRemoveReview("user-1")
+
+        assertTrue(success)
+        assertEquals(0, controller.reviews.size)
+        assertFalse(controller.isRemovingReview)
+        assertNull(controller.removeReviewError)
+
+        val stored = ratingRepo.getRating("hinton", "user-1")
+        assertTrue(stored?.reviewRemoved == true)
+    }
+
+    @Test
+    fun fetchRemoveReview_failure_setsError() = runBlocking {
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = FakeRatingRepository(),
+        )
+
+        val success = controller.fetchRemoveReview("nonexistent-user")
+
+        assertFalse(success)
+        assertEquals("Couldn't remove review. Try again.", controller.removeReviewError)
+        assertFalse(controller.isRemovingReview)
+    }
+
+    @Test
     fun fetchData_whenRatingRepositoryThrows_keepsCampsiteAndLeavesReviewsEmpty() =
         runBlocking {
             val failingRatingRepo = object : RatingRepository by FakeRatingRepository() {
                 override suspend fun getRatingsForCampsite(campsiteId: String): List<Rating> {
-                    throw RuntimeException("Firestore rating error")
+                    throw RuntimeException("Rating load failed")
                 }
             }
             val controller = CampsiteDetailsController(

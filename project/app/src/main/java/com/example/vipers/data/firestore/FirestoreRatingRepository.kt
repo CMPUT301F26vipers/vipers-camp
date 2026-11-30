@@ -53,10 +53,14 @@ class FirestoreRatingRepository(
             }
 
             val cleanReview = reviewText?.trim()?.ifEmpty { null }
-            val wasRemoved = ratingSnap.exists() && (ratingSnap.getBoolean("removed") ?: false)
+            val wasReviewRemoved = ratingSnap.exists() &&
+                (ratingSnap.getBoolean("reviewRemoved")
+                    ?: ratingSnap.getBoolean("removed") ?: false)
             val oldReview = if (ratingSnap.exists()) ratingSnap.getString("reviewText") else null
-            val keepRemoved = wasRemoved && (cleanReview == null || cleanReview == oldReview)
-            val savedReview = if (keepRemoved && cleanReview == null) oldReview else cleanReview
+            val keepReviewRemoved = wasReviewRemoved &&
+                (cleanReview == null || cleanReview == oldReview)
+            val savedReview =
+                if (keepReviewRemoved && cleanReview == null) oldReview else cleanReview
 
             val rating = Rating(
                 id = docId,
@@ -65,7 +69,7 @@ class FirestoreRatingRepository(
                 stars = stars,
                 reviewText = savedReview,
                 createdAt = now,
-                removed = keepRemoved,
+                reviewRemoved = keepReviewRemoved,
             )
 
             tx.set(ratingDoc, rating.toMap())
@@ -82,6 +86,19 @@ class FirestoreRatingRepository(
             .await()
             .documents
             .map { it.toRating() }
+
+    override suspend fun removeReview(campsiteId: String, userId: String): Boolean {
+        val docId = Rating.docId(campsiteId, userId)
+        val docRef = ratings.document(docId)
+        return try {
+            val snap = docRef.get().await()
+            if (!snap.exists()) return false
+            docRef.update("reviewRemoved", true).await()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
 }
 
 /** Turns a Firestore document into a [Rating]. */
@@ -92,5 +109,5 @@ fun DocumentSnapshot.toRating(): Rating = Rating(
     stars = (getLong("stars") ?: 5L).toInt(),
     reviewText = getString("reviewText"),
     createdAt = getLong("createdAt") ?: 0L,
-    removed = getBoolean("removed") ?: false,
+    reviewRemoved = getBoolean("reviewRemoved") ?: getBoolean("removed") ?: false,
 )
