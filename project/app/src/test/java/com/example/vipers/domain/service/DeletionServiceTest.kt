@@ -846,6 +846,79 @@ class DeletionServiceTest {
     }
 
     @Test
+    fun deleteProfile_survivingDrawnSharedLottery_revokesCreatorAccess() = runBlocking {
+        val drawnRepo = FakeLotteryRepository(
+            initialLotteries = listOf(survivingDrawnSharedLottery()),
+            initialEntries = listOf(entry("sams-surviving-drawn", "kim", EntryStatus.WON)),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+
+        // self-delete (01.08.01) and admin Remove Profile (03.02.01) both use deleteProfile
+        serviceWith(lotteryRepository = drawnRepo).deleteProfile("sam", now = now, today = today)
+
+        assertNull(profiles.getProfile("sam"))
+        val after = drawnRepo.getLottery("sams-surviving-drawn")!!
+        assertFalse(after.removed)
+        assertEquals("sam", after.ownerId)
+        assertTrue(after.creatorRevoked)
+        assertEquals(listOf("alex"), after.ownerIds)
+        assertFalse(after.hasCreatorAccess("sam"))
+        assertFalse(after.isOwnedBy("sam"))
+        assertEquals(EntryStatus.WON, drawnRepo.getEntry("sams-surviving-drawn", "kim")?.status)
+    }
+
+    @Test
+    fun deleteProfile_afterPartialRemoveOwner_stillRevokesCreatorAccess() = runBlocking {
+        val drawnRepo = FakeLotteryRepository(
+            initialLotteries = listOf(survivingDrawnSharedLottery()),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+        val offlineRepo = object : LotteryRepository by drawnRepo {
+            override suspend fun revokeCreatorAccess(lotteryId: String, creatorId: String) {
+                throw IOException("offline during revoke")
+            }
+        }
+
+        // Remove Owner fails after Sam's campsites are gone, so only Remove Profile is offered
+        try {
+            serviceWith(lotteryRepository = offlineRepo)
+                .removeOwner("sam", reason = "Policy violation", now = now, today = today)
+            fail("expected IOException")
+        } catch (_: IOException) {
+            // expected
+        }
+        assertNotNull(profiles.getProfile("sam"))
+        assertTrue(campsites.getCampsitesByOwner("sam").isEmpty())
+        assertFalse(drawnRepo.getLottery("sams-surviving-drawn")!!.creatorRevoked)
+
+        serviceWith(lotteryRepository = drawnRepo).deleteProfile("sam", now = now, today = today)
+
+        assertNull(profiles.getProfile("sam"))
+        val after = drawnRepo.getLottery("sams-surviving-drawn")!!
+        assertTrue(after.creatorRevoked)
+        assertEquals(listOf("alex"), after.ownerIds)
+        assertFalse(after.isOwnedBy("sam"))
+    }
+
+    // Sam's drawn lottery shared with Alex, which keeps Alex's campsite once Sam's is removed
+    private fun survivingDrawnSharedLottery() = Lottery(
+        id = "sams-surviving-drawn",
+        ownerId = "sam",
+        ownerIds = listOf("sam", "alex"),
+        campsiteIds = listOf("sams-site", "alex-site"),
+        nightsOffered = listOf("2027-06-01"),
+        registrationStart = now - 20_000L,
+        registrationEnd = now - 10_000L,
+        bookingStart = now - 5_000L,
+        bookingEnd = now + 50_000L,
+        drawnAt = now - 9_000L,
+        participantCount = 1,
+        winnerCount = 1,
+    )
+
+    @Test
     fun removeOwner_removesProfileAndCampsitesAndNotifiesAffectedEntrantsOnce() = runBlocking {
         // Kim has both an active reservation at sams-site and a WON entry in sams-lottery
         // Alex is also on sams-two-sites waiting list; Pat is opted in on shared-lottery;

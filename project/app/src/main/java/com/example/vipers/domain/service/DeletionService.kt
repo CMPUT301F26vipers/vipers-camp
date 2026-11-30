@@ -3,7 +3,8 @@
  * Deletes a user's profile and cleans up everything that points to it (US 01.08.01): their
  * waiting-list entries are marked Removed, their active reservations are cancelled (giving the
  * nights back; past stays are kept), and the campsites they own are removed, with their photos,
- * the reservations at them and the owner's lotteries for them.
+ * the reservations at them and the owner's lotteries for them; on drawn shared lotteries that
+ * survive, the user's creator access is revoked.
  * Known issues: these are separate writes, not one transaction, so each part is marked done
  * last (the campsite after its lotteries, the profile after everything): if a step fails the
  * user still has a profile and can try again, and the steps already done are skipped. Removing
@@ -42,8 +43,9 @@ class DeletionService(
     /**
      * Deletes the profile of [userId] and its photo (US 01.08.01). First takes them off every
      * lottery they're still in, cancels their active reservations (not past stays, as of
-     * [today]) without a notice, and removes the campsites they own. Does nothing if they have
-     * no profile.
+     * [today]) without a notice, removes the campsites they own, and revokes their creator
+     * access on any surviving drawn shared lottery they made. Does nothing if they have no
+     * profile.
      *
      * @throws Exception from the repositories if a step fails; the profile is then kept.
      */
@@ -52,7 +54,7 @@ class DeletionService(
         now: Long = System.currentTimeMillis(),
         today: LocalDate = LocalDate.now(),
     ) {
-        deleteProfile(userId, now, today, sendCancellationNotices = true, revokeCreatorAccess = false)
+        deleteProfile(userId, now, today, sendCancellationNotices = true)
     }
 
     /**
@@ -99,7 +101,7 @@ class DeletionService(
             )
         }
 
-        deleteProfile(userId, now, today, sendCancellationNotices = false, revokeCreatorAccess = true)
+        deleteProfile(userId, now, today, sendCancellationNotices = false)
     }
 
     private suspend fun deleteProfile(
@@ -107,7 +109,6 @@ class DeletionService(
         now: Long,
         today: LocalDate,
         sendCancellationNotices: Boolean,
-        revokeCreatorAccess: Boolean,
     ) {
         val profile = profileRepository.getProfile(userId) ?: return
 
@@ -127,9 +128,9 @@ class DeletionService(
         for (campsite in campsiteRepository.getCampsitesByOwner(userId)) {
             removeCampsite(campsite, now, today, sendCancellationNotices)
         }
-        if (revokeCreatorAccess) {
-            revokeSurvivingCreatorLotteries(userId)
-        }
+        // every deletion path (self-delete, admin Remove Profile, Remove Owner and its retries)
+        // revokes the creator, since the profile ID is the device ID
+        revokeSurvivingCreatorLotteries(userId)
 
         profileRepository.deleteProfile(userId, profile.imageId)
     }

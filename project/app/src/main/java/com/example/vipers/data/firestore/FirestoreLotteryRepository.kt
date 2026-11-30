@@ -116,12 +116,13 @@ class FirestoreLotteryRepository(
             .get(source).await()
             .documents.map { it.toLottery() }
 
+    // filters removed on the device so the query needs no composite index
     override suspend fun getLotteriesWithPendingCampsite(campsiteId: String): List<Lottery> =
         lotteries
             .whereArrayContains("pendingCampsiteIds", campsiteId)
-            .whereEqualTo("removed", false)
             .get(Source.SERVER).await()
             .documents.map { it.toLottery() }
+            .filter { !it.removed }
 
     override suspend fun getLotteriesByCreator(ownerId: String): List<Lottery> {
         if (ownerId.isBlank()) return emptyList()
