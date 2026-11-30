@@ -461,10 +461,10 @@ class AdminController(
 
             val service = deletionService ?: throw IllegalStateException("DeletionService not configured")
             service.deleteProfile(current.id, now = now, today = today)
-            removeProfileSuccess = true
             profiles = profiles.filter { it.id != current.id }
             ownerProfileIds = ownerProfileIds - current.id
             fetchProfiles()
+            removeProfileSuccess = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

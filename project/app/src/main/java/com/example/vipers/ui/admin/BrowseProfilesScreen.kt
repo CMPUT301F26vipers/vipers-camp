@@ -176,8 +176,7 @@ fun BrowseProfilesScreen(
         }
     }
 
-    if (profileToRemove != null) {
-        val profile = profileToRemove!!
+    profileToRemove?.let { profile ->
         RemoveProfileDialog(
             profile = profile,
             controller = controller,
@@ -218,7 +217,7 @@ private fun RemoveProfileDialog(
                 Text(
                     text = "Are you sure you want to remove $displayName? This will delete their profile " +
                         "and photo, take them off waiting lists, cancel their active reservations, and " +
-                        "remove any campsites they own.",
+                        "remove any campsites they own. This can't be undone.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
 

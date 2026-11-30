@@ -1,6 +1,6 @@
 /*
  * WelcomeTest.kt
- * Intent tests for T-01 and US 01.09.01: first launch shows Welcome with no login, Continue
+ * Intent tests for T-01, US 01.09.01, and US 03.02.01: first launch shows Welcome with no login, Continue
  * needs a name, and continuing saves the profile under this device and opens Home. A device
  * that already has a profile goes straight to Home. If the profile check fails it asks to
  * retry instead of showing Welcome.
