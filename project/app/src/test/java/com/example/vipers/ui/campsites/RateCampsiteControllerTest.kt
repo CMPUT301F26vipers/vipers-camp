@@ -14,6 +14,8 @@ import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.Rating
 import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.model.ReservationStatus
+import com.example.vipers.domain.repository.RatingRepository
+import com.example.vipers.domain.repository.ReservationRepository
 import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -256,5 +258,59 @@ class RateCampsiteControllerTest {
         assertFalse(success)
         assertFalse(controller.isSubmitted)
         assertEquals("Only entrants with a completed stay can rate.", controller.saveError)
+    }
+
+    @Test
+    fun saveRating_whenRateCampsiteThrows_setsErrorAndReturnsFalse() = runBlocking {
+        val failingRatingRepo = object : RatingRepository by FakeRatingRepository() {
+            override suspend fun rateCampsite(
+                campsiteId: String,
+                userId: String,
+                stars: Int,
+            ): Rating {
+                throw RuntimeException("Network error")
+            }
+        }
+        val reservationRepo = FakeReservationRepository(listOf(completedReservation))
+        val controller = RateCampsiteController(
+            ratingRepository = failingRatingRepo,
+            reservationRepository = reservationRepo,
+            userId = userId,
+            campsiteId = campsiteId,
+        )
+        controller.fetchData(today)
+
+        val success = controller.saveRating()
+
+        assertFalse(success)
+        assertFalse(controller.isSubmitted)
+        assertFalse(controller.submitting)
+        assertEquals(
+            "Couldn't save. Check your connection and try again.",
+            controller.saveError,
+        )
+    }
+
+    @Test
+    fun fetchData_whenReservationRepositoryThrows_setsLoadError() = runBlocking {
+        val failingReservationRepo = object : ReservationRepository by FakeReservationRepository() {
+            override suspend fun getReservationsForUser(userId: String): List<Reservation> {
+                throw RuntimeException("Network error")
+            }
+        }
+        val controller = RateCampsiteController(
+            ratingRepository = FakeRatingRepository(),
+            reservationRepository = failingReservationRepo,
+            userId = userId,
+            campsiteId = campsiteId,
+        )
+        controller.fetchData(today)
+
+        assertFalse(controller.loading)
+        assertFalse(controller.canRate)
+        assertEquals(
+            "Couldn't load rating. Check your connection and try again.",
+            controller.loadError,
+        )
     }
 }
