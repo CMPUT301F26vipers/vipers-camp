@@ -19,6 +19,7 @@ import com.example.vipers.domain.model.Rating
 import com.example.vipers.domain.model.Region
 import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.CampsiteRepository
+import com.example.vipers.domain.repository.RatingRepository
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -451,7 +452,7 @@ class CampsiteDetailsControllerTest {
             stars = 5,
             reviewText = "A wonderful campsite!",
             createdAt = 1000L,
-            removed = false,
+            reviewRemoved = false,
         )
         val removedReview = Rating(
             id = "hinton_user2",
@@ -460,7 +461,7 @@ class CampsiteDetailsControllerTest {
             stars = 1,
             reviewText = "Violated terms review",
             createdAt = 2000L,
-            removed = true,
+            reviewRemoved = true,
         )
         val ratingOnlyNoText = Rating(
             id = "hinton_user3",
@@ -469,7 +470,7 @@ class CampsiteDetailsControllerTest {
             stars = 4,
             reviewText = null,
             createdAt = 3000L,
-            removed = false,
+            reviewRemoved = false,
         )
         val blankTextReview = Rating(
             id = "hinton_user4",
@@ -478,7 +479,7 @@ class CampsiteDetailsControllerTest {
             stars = 3,
             reviewText = "   ",
             createdAt = 4000L,
-            removed = false,
+            reviewRemoved = false,
         )
         val ratingRepo = FakeRatingRepository(
             initial = listOf(valid, removedReview, ratingOnlyNoText, blankTextReview)
@@ -554,7 +555,7 @@ class CampsiteDetailsControllerTest {
         assertNull(controller.removeReviewError)
 
         val stored = ratingRepo.getRating("hinton", "user-1")
-        assertTrue(stored?.removed == true)
+        assertTrue(stored?.reviewRemoved == true)
     }
 
     @Test
@@ -572,4 +573,26 @@ class CampsiteDetailsControllerTest {
         assertEquals("Couldn't remove review. Try again.", controller.removeReviewError)
         assertFalse(controller.isRemovingReview)
     }
+
+    @Test
+    fun fetchData_whenRatingRepositoryThrows_keepsCampsiteAndLeavesReviewsEmpty() =
+        runBlocking {
+            val failingRatingRepo = object : RatingRepository by FakeRatingRepository() {
+                override suspend fun getRatingsForCampsite(campsiteId: String): List<Rating> {
+                    throw RuntimeException("Rating load failed")
+                }
+            }
+            val controller = CampsiteDetailsController(
+                campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+                lotteryRepository = FakeLotteryRepository(),
+                campsiteId = "hinton",
+                ratingRepository = failingRatingRepo,
+            )
+
+            controller.fetchData(now)
+
+            assertNull(controller.error)
+            assertEquals(hinton, controller.campsite)
+            assertTrue(controller.reviews.isEmpty())
+        }
 }

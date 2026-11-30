@@ -16,7 +16,7 @@ package com.example.vipers.domain.model
  * @property stars 1 to 5.
  * @property reviewText Optional written review of the stay (US 01.13.02).
  * @property createdAt Timestamp when this rating/review was saved (ms since epoch).
- * @property removed True if this review was removed by an administrator (US 03.10.01).
+ * @property reviewRemoved True if this review was removed by an administrator (US 03.10.01).
  */
 data class Rating(
     val id: String = "",
@@ -25,11 +25,11 @@ data class Rating(
     val stars: Int = 5,
     val reviewText: String? = null,
     val createdAt: Long = 0L,
-    val removed: Boolean = false,
+    val reviewRemoved: Boolean = false,
 ) {
     /** True if this rating contains a non-empty review that has not been removed. */
     val hasVisibleReview: Boolean
-        get() = !removed && !reviewText.isNullOrBlank()
+        get() = !reviewRemoved && !reviewText.isNullOrBlank()
 
     /** True if this review can be removed by an administrator (US 03.10.01). */
     fun canReviewBeRemovedBy(isAdmin: Boolean): Boolean = isAdmin && hasVisibleReview
@@ -42,7 +42,7 @@ data class Rating(
         "stars" to stars,
         "reviewText" to reviewText,
         "createdAt" to createdAt,
-        "removed" to removed,
+        "reviewRemoved" to reviewRemoved,
     )
 
     companion object {

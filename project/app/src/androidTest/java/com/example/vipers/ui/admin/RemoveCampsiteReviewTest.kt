@@ -171,10 +171,10 @@ class RemoveCampsiteReviewTest {
             .performScrollTo()
             .assertIsDisplayed()
 
-        // Soft delete verified in repository (stars remain, removed is true)
+        // Soft delete verified in repository (stars remain, reviewRemoved is true)
         runBlocking {
             val rating = ratingRepo.getRating(sampleCampsite.id, spamUserId)
-            assertTrue(rating?.removed == true)
+            assertTrue(rating?.reviewRemoved == true)
             assertEquals(1, rating?.stars)
             assertFalse(rating?.hasVisibleReview == true)
         }
@@ -229,7 +229,7 @@ class RemoveCampsiteReviewTest {
 
         runBlocking {
             val rating = ratingRepo.getRating(sampleCampsite.id, spamUserId)
-            assertFalse(rating?.removed == true)
+            assertFalse(rating?.reviewRemoved == true)
             assertTrue(rating?.hasVisibleReview == true)
         }
     }

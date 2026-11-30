@@ -118,7 +118,7 @@ class FakeRatingRepositoryTest {
 
         assertEquals("Amazing campground with great views!", rating.reviewText)
         assertEquals(now, rating.createdAt)
-        assertEquals(false, rating.removed)
+        assertEquals(false, rating.reviewRemoved)
 
         val retrieved = repo.getRating("campsite-1", "user-1")!!
         assertEquals("Amazing campground with great views!", retrieved.reviewText)
@@ -178,7 +178,7 @@ class FakeRatingRepositoryTest {
 
         org.junit.Assert.assertTrue(success)
         val rating = repo.getRating("campsite-1", "user-1")
-        assertEquals(true, rating?.removed)
+        assertEquals(true, rating?.reviewRemoved)
         assertEquals(false, rating?.hasVisibleReview)
         assertEquals(4, rating?.stars)
 
@@ -187,6 +187,31 @@ class FakeRatingRepositoryTest {
         assertEquals(4, campsite.ratingSum)
         assertEquals(1, campsite.ratingCount)
     }
+
+    @Test
+    fun rateCampsite_afterReviewRemoved_reviewStaysHiddenWhenReRatingWithoutNewReview() =
+        runBlocking {
+            val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+            val repo = FakeRatingRepository(campsiteRepo)
+
+            repo.rateCampsite("campsite-1", "user-1", 4, reviewText = "Inappropriate review")
+            org.junit.Assert.assertTrue(repo.removeReview("campsite-1", "user-1"))
+
+            val afterRemoval = repo.getRating("campsite-1", "user-1")!!
+            assertEquals(true, afterRemoval.reviewRemoved)
+            assertEquals(false, afterRemoval.hasVisibleReview)
+
+            // Re-rate changes stars to 5 without providing a new review
+            val reRated = repo.rateCampsite("campsite-1", "user-1", 5)
+            assertEquals(true, reRated.reviewRemoved)
+            assertEquals(false, reRated.hasVisibleReview)
+            assertEquals(5, reRated.stars)
+
+            // Campsite stats updated correctly
+            val campsite = campsiteRepo.getCampsite("campsite-1")!!
+            assertEquals(5, campsite.ratingSum)
+            assertEquals(1, campsite.ratingCount)
+        }
 
     @Test
     fun removeReview_returnsFalseWhenRatingDoesNotExistOrAlreadyRemoved() = runBlocking {

@@ -53,14 +53,23 @@ class FirestoreRatingRepository(
             }
 
             val cleanReview = reviewText?.trim()?.ifEmpty { null }
+            val wasReviewRemoved = ratingSnap.exists() &&
+                (ratingSnap.getBoolean("reviewRemoved")
+                    ?: ratingSnap.getBoolean("removed") ?: false)
+            val oldReview = if (ratingSnap.exists()) ratingSnap.getString("reviewText") else null
+            val keepReviewRemoved = wasReviewRemoved &&
+                (cleanReview == null || cleanReview == oldReview)
+            val savedReview =
+                if (keepReviewRemoved && cleanReview == null) oldReview else cleanReview
+
             val rating = Rating(
                 id = docId,
                 campsiteId = campsiteId,
                 userId = userId,
                 stars = stars,
-                reviewText = cleanReview,
+                reviewText = savedReview,
                 createdAt = now,
-                removed = false,
+                reviewRemoved = keepReviewRemoved,
             )
 
             tx.set(ratingDoc, rating.toMap())
@@ -84,7 +93,7 @@ class FirestoreRatingRepository(
         return try {
             val snap = docRef.get().await()
             if (!snap.exists()) return false
-            docRef.update("removed", true).await()
+            docRef.update("reviewRemoved", true).await()
             true
         } catch (e: Exception) {
             false
@@ -100,5 +109,5 @@ fun DocumentSnapshot.toRating(): Rating = Rating(
     stars = (getLong("stars") ?: 5L).toInt(),
     reviewText = getString("reviewText"),
     createdAt = getLong("createdAt") ?: 0L,
-    removed = getBoolean("removed") ?: false,
+    reviewRemoved = getBoolean("reviewRemoved") ?: getBoolean("removed") ?: false,
 )

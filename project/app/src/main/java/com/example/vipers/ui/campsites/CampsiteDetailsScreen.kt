@@ -167,6 +167,7 @@ fun CampsiteDetailsScreen(
                 ReviewsSection(
                     reviews = controller.reviews,
                     isAdmin = isAdmin,
+                    error = controller.removeReviewError,
                     onRemoveReview = { reviewToRemove = it },
                 )
 
@@ -239,6 +240,7 @@ fun CampsiteDetailsScreen(
 private fun ReviewsSection(
     reviews: List<CampsiteReviewItem>,
     isAdmin: Boolean = false,
+    error: String? = null,
     onRemoveReview: (CampsiteReviewItem) -> Unit = {},
 ) {
     Column(
@@ -253,6 +255,17 @@ private fun ReviewsSection(
             fontWeight = FontWeight.Bold,
             modifier = Modifier.testTag("reviews_section_title"),
         )
+
+        if (error != null) {
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .padding(vertical = 4.dp)
+                    .testTag("remove_review_error"),
+            )
+        }
 
         if (reviews.isEmpty()) {
             Text(
