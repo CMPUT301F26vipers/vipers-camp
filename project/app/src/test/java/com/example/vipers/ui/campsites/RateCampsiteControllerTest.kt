@@ -344,7 +344,7 @@ class RateCampsiteControllerTest {
     }
 
     @Test
-    fun fetchData_withRemovedExistingRating_doesNotPreFillReviewText() = runBlocking {
+    fun fetchData_withRemovedExistingReview_doesNotPreFillReviewText() = runBlocking {
         val existing = Rating(
             id = "${campsiteId}_$userId",
             campsiteId = campsiteId,
@@ -352,7 +352,7 @@ class RateCampsiteControllerTest {
             stars = 4,
             reviewText = "This review was removed by admin",
             createdAt = 1_000_000L,
-            removed = true,
+            reviewRemoved = true,
         )
         val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
         val ratingRepo = FakeRatingRepository(campsiteRepo, initial = listOf(existing))

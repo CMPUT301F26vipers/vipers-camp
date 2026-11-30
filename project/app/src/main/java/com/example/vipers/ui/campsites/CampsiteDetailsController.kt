@@ -81,6 +81,44 @@ class CampsiteDetailsController(
     var reviews by mutableStateOf<List<CampsiteReviewItem>>(emptyList())
         private set
 
+    /** True while a review removal operation is in progress (US 03.10.01). */
+    var isRemovingReview by mutableStateOf(false)
+        private set
+
+    /** Error message if removing a review fails (US 03.10.01). */
+    var removeReviewError by mutableStateOf<String?>(null)
+        private set
+
+    /** Removes a review written by [userId] as an administrator (US 03.10.01). */
+    fun removeReview(userId: String) {
+        viewModelScope.launch { fetchRemoveReview(userId) }
+    }
+
+    /**
+     * Executes the review removal. Unit tests call this directly.
+     */
+    suspend fun fetchRemoveReview(userId: String): Boolean {
+        isRemovingReview = true
+        removeReviewError = null
+        try {
+            val success = ratingRepository.removeReview(campsiteId, userId)
+            if (success) {
+                reviews = reviews.filter { it.userId != userId }
+                return true
+            } else {
+                removeReviewError = "Couldn't remove review. Try again."
+                return false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            removeReviewError = "Couldn't remove review. Check your connection and try again."
+            return false
+        } finally {
+            isRemovingReview = false
+        }
+    }
+
     /**
      * How many spots remain on the active lottery's waiting list, or null if capacity is unlimited
      * or there is no active lottery.

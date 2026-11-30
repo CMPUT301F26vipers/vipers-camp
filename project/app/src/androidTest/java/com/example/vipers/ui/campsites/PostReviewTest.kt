@@ -165,7 +165,7 @@ class PostReviewTest {
                 saved.reviewText,
             )
             assertTrue(saved.createdAt > 0L)
-            assertEquals(false, saved.removed)
+            assertEquals(false, saved.reviewRemoved)
         }
     }
 
@@ -249,7 +249,7 @@ class PostReviewTest {
             stars = 4,
             reviewText = "Alice's review: Peaceful and quiet.",
             createdAt = 10_000L,
-            removed = false,
+            reviewRemoved = false,
         )
         val r2 = Rating(
             id = "${sampleCampsite.id}_user-bob",
@@ -258,7 +258,7 @@ class PostReviewTest {
             stars = 5,
             reviewText = "Bob's review: Best camping experience ever!",
             createdAt = 20_000L,
-            removed = false,
+            reviewRemoved = false,
         )
         val ratingRepo = FakeRatingRepository(campsiteRepo, initial = listOf(r1, r2))
         val profileRepo = FakeProfileRepository(
@@ -318,7 +318,7 @@ class PostReviewTest {
             stars = 5,
             reviewText = "Charlie's review: Very clean!",
             createdAt = 10_000L,
-            removed = false,
+            reviewRemoved = false,
         )
         val removedReview = Rating(
             id = "${sampleCampsite.id}_user-spam",
@@ -327,7 +327,7 @@ class PostReviewTest {
             stars = 1,
             reviewText = "Spam or inappropriate review content.",
             createdAt = 20_000L,
-            removed = true, // Removed by admin (US 03.10.01)
+            reviewRemoved = true, // Removed by admin (US 03.10.01)
         )
         val ratingRepo = FakeRatingRepository(
             campsiteRepo,

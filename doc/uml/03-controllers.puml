@@ -313,6 +313,10 @@ package "controllers (ViewModels)" {
     removeProfileSuccess: Boolean
     removeProfileFailed: Boolean
     removeProfileError: String?
+    isRemovingOwner: Boolean
+    removeOwnerSuccess: Boolean
+    removeOwnerFailed: Boolean
+    removeOwnerError: String?
     isRemovingImage: Boolean
     removeImageSuccess: Boolean
     removeImageFailed: Boolean
@@ -330,6 +334,9 @@ package "controllers (ViewModels)" {
     removeProfile(profile: UserProfile)
     suspend fetchRemoveProfile(profile: UserProfile, now: Long, today: LocalDate)
     clearProfileRemovalState()
+    removeOwner(profile: UserProfile, reason: String?)
+    suspend fetchRemoveOwner(profile: UserProfile, reason: String?, now: Long, today: LocalDate)
+    clearOwnerRemovalState()
     removeImage(image: ImageAsset)
     suspend fetchRemoveImage(image: ImageAsset)
     clearImageRemovalState()
@@ -348,6 +355,7 @@ package "services" {
     suspend sendDrawResults(result: DrawResult, now: Long)
     suspend prepareReplacementWinNotice(lottery: Lottery, recipientId: String, promotedAt: Long): Notification?
     suspend sendOwnerBroadcast(senderId: String, lotteryId: String, message: String, batchId: String?, now: Long): OwnerBroadcastResult
+    suspend sendCampsiteRemovedNotices(campsite: Campsite, recipientIds: List<String>, reason: String?, now: Long)
     {static} lotteryInviteNoticeId(lotteryId: String, campsiteId: String): String
     {static} lotteryInviteNotice(lottery: Lottery, campsite: Campsite, now: Long): Notification
   }
@@ -370,6 +378,7 @@ package "services" {
   class DeletionService {
     suspend deleteProfile(userId: String, now: Long)
     suspend removeCampsite(campsite: Campsite, now: Long)
+    suspend removeOwner(userId: String, reason: String?, now: Long, today: LocalDate)
     suspend removeImage(image: ImageAsset)
   }
 }

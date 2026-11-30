@@ -28,7 +28,7 @@ class RatingTest {
             stars = 4,
             reviewText = "Clean sites and friendly host.",
             createdAt = 1_700_000_000_000L,
-            removed = false,
+            reviewRemoved = false,
         )
 
         val map = rating.toMap()
@@ -39,7 +39,7 @@ class RatingTest {
         assertEquals(4, map["stars"])
         assertEquals("Clean sites and friendly host.", map["reviewText"])
         assertEquals(1_700_000_000_000L, map["createdAt"])
-        assertEquals(false, map["removed"])
+        assertEquals(false, map["reviewRemoved"])
     }
 
     @Test
@@ -56,29 +56,54 @@ class RatingTest {
         val valid = Rating(
             id = "c1_u1",
             reviewText = "Had a great time",
-            removed = false,
+            reviewRemoved = false,
         )
         assertTrue(valid.hasVisibleReview)
 
         val noReview = Rating(
             id = "c1_u1",
             reviewText = null,
-            removed = false,
+            reviewRemoved = false,
         )
         assertFalse(noReview.hasVisibleReview)
 
         val blankReview = Rating(
             id = "c1_u1",
             reviewText = "   ",
-            removed = false,
+            reviewRemoved = false,
         )
         assertFalse(blankReview.hasVisibleReview)
 
         val removedReview = Rating(
             id = "c1_u1",
             reviewText = "Inappropriate content",
-            removed = true,
+            reviewRemoved = true,
         )
         assertFalse(removedReview.hasVisibleReview)
+    }
+
+    @Test
+    fun canReviewBeRemovedBy_onlyAllowsAdminWhenReviewIsVisible() {
+        val visibleRating = Rating(
+            id = "c1_u1",
+            reviewText = "Policy violating review",
+            reviewRemoved = false,
+        )
+        assertTrue(visibleRating.canReviewBeRemovedBy(isAdmin = true))
+        assertFalse(visibleRating.canReviewBeRemovedBy(isAdmin = false))
+
+        val alreadyRemovedRating = Rating(
+            id = "c1_u1",
+            reviewText = "Already removed review",
+            reviewRemoved = true,
+        )
+        assertFalse(alreadyRemovedRating.canReviewBeRemovedBy(isAdmin = true))
+
+        val ratingWithoutReview = Rating(
+            id = "c1_u1",
+            reviewText = null,
+            reviewRemoved = false,
+        )
+        assertFalse(ratingWithoutReview.canReviewBeRemovedBy(isAdmin = true))
     }
 }

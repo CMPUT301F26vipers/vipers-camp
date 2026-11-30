@@ -119,6 +119,7 @@ fun AppNavigation(
                             .replace("{campsiteId}", campsiteId)
                         navController.navigate(route)
                     },
+                    isAdmin = isAdmin,
                 )
             }
             composable(

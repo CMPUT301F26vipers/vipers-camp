@@ -296,6 +296,38 @@ class NotificationService(
     }
 
     /**
+     * Tells each opted-in user in [recipientIds] that [campsite] was removed because its owner's
+     * account was removed by an admin (US 03.07.01), including [reason] when provided and
+     * non-blank. Uses the deterministic ID `removed_campsite_<campsiteId>_<userId>` and
+     * [NotificationRepository.addAll] so retries never create duplicate notifications.
+     */
+    suspend fun sendCampsiteRemovedNotices(
+        campsite: Campsite,
+        recipientIds: List<String>,
+        reason: String? = null,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val recipients = optedIn(recipientIds)
+        if (recipients.isEmpty()) return
+        val trimmedReason = reason?.trim()?.ifBlank { null }
+        val baseMessage = "${campsite.name} is no longer available because its owner's account was removed."
+        val fullMessage = if (trimmedReason != null) "$baseMessage Reason: $trimmedReason" else baseMessage
+        val notices = recipients.map { userId ->
+            Notification(
+                id = "removed_campsite_${campsite.id}_$userId",
+                recipientId = userId,
+                senderId = "system",
+                campsiteId = campsite.id,
+                type = NotificationType.CAMPSITE_REMOVED,
+                title = REMOVED_CAMPSITE,
+                message = fullMessage,
+                createdAt = now,
+            )
+        }
+        notificationRepository.addAll(notices)
+    }
+
+    /**
      * Shows [userId]'s new inbox items as phone notifications through [notifier] and returns how
      * many it showed (T-14). Does nothing if the user has no profile or it can't be read. If the
      * user turned notifications off (US 01.10.01), shows nothing and marks every unshown item

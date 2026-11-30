@@ -35,10 +35,11 @@ class FakeRatingRepository(
         val diffCount = if (existing == null) 1 else 0
 
         val cleanReview = reviewText?.trim()?.ifEmpty { null }
-        val wasRemoved = existing?.removed ?: false
+        val wasReviewRemoved = existing?.reviewRemoved ?: false
         val oldReview = existing?.reviewText
-        val keepRemoved = wasRemoved && (cleanReview == null || cleanReview == oldReview)
-        val savedReview = if (keepRemoved && cleanReview == null) oldReview else cleanReview
+        val keepReviewRemoved = wasReviewRemoved &&
+            (cleanReview == null || cleanReview == oldReview)
+        val savedReview = if (keepReviewRemoved && cleanReview == null) oldReview else cleanReview
 
         val rating = Rating(
             id = id,
@@ -47,7 +48,7 @@ class FakeRatingRepository(
             stars = stars,
             reviewText = savedReview,
             createdAt = now,
-            removed = keepRemoved,
+            reviewRemoved = keepReviewRemoved,
         )
         ratings[id] = rating
 
@@ -67,4 +68,12 @@ class FakeRatingRepository(
 
     override suspend fun getRatingsForCampsite(campsiteId: String): List<Rating> =
         ratings.values.filter { it.campsiteId == campsiteId }
+
+    override suspend fun removeReview(campsiteId: String, userId: String): Boolean {
+        val id = Rating.docId(campsiteId, userId)
+        val existing = ratings[id] ?: return false
+        if (existing.reviewRemoved) return false
+        ratings[id] = existing.copy(reviewRemoved = true)
+        return true
+    }
 }

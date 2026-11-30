@@ -95,7 +95,7 @@ class RateCampsiteController(
             existingRating = rating
             if (rating != null) {
                 selectedStars = rating.stars
-                reviewText = if (rating.removed) "" else rating.reviewText.orEmpty()
+                reviewText = if (rating.reviewRemoved) "" else rating.reviewText.orEmpty()
             }
         } catch (e: CancellationException) {
             throw e

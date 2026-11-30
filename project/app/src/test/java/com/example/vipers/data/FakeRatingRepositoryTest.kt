@@ -118,7 +118,7 @@ class FakeRatingRepositoryTest {
 
         assertEquals("Amazing campground with great views!", rating.reviewText)
         assertEquals(now, rating.createdAt)
-        assertEquals(false, rating.removed)
+        assertEquals(false, rating.reviewRemoved)
 
         val retrieved = repo.getRating("campsite-1", "user-1")!!
         assertEquals("Amazing campground with great views!", retrieved.reviewText)
@@ -169,7 +169,62 @@ class FakeRatingRepositoryTest {
     }
 
     @Test
-    fun rateCampsite_whenPreviouslyRemovedAndUpdatedWithoutNewReview_preservesRemoved() =
+    fun removeReview_marksRatingAsRemovedWithoutAffectingStarsOrStats() = runBlocking {
+        val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+        val repo = FakeRatingRepository(campsiteRepo)
+
+        repo.rateCampsite("campsite-1", "user-1", 4, reviewText = "Violating text")
+        val success = repo.removeReview("campsite-1", "user-1")
+
+        org.junit.Assert.assertTrue(success)
+        val rating = repo.getRating("campsite-1", "user-1")
+        assertEquals(true, rating?.reviewRemoved)
+        assertEquals(false, rating?.hasVisibleReview)
+        assertEquals(4, rating?.stars)
+
+        // Campsite rating totals remain untouched
+        val campsite = campsiteRepo.getCampsite("campsite-1")!!
+        assertEquals(4, campsite.ratingSum)
+        assertEquals(1, campsite.ratingCount)
+    }
+
+    @Test
+    fun rateCampsite_afterReviewRemoved_reviewStaysHiddenWhenReRatingWithoutNewReview() =
+        runBlocking {
+            val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+            val repo = FakeRatingRepository(campsiteRepo)
+
+            repo.rateCampsite("campsite-1", "user-1", 4, reviewText = "Inappropriate review")
+            org.junit.Assert.assertTrue(repo.removeReview("campsite-1", "user-1"))
+
+            val afterRemoval = repo.getRating("campsite-1", "user-1")!!
+            assertEquals(true, afterRemoval.reviewRemoved)
+            assertEquals(false, afterRemoval.hasVisibleReview)
+
+            // Re-rate changes stars to 5 without providing a new review
+            val reRated = repo.rateCampsite("campsite-1", "user-1", 5)
+            assertEquals(true, reRated.reviewRemoved)
+            assertEquals(false, reRated.hasVisibleReview)
+            assertEquals(5, reRated.stars)
+
+            // Campsite stats updated correctly
+            val campsite = campsiteRepo.getCampsite("campsite-1")!!
+            assertEquals(5, campsite.ratingSum)
+            assertEquals(1, campsite.ratingCount)
+        }
+
+    @Test
+    fun removeReview_returnsFalseWhenRatingDoesNotExistOrAlreadyRemoved() = runBlocking {
+        val repo = FakeRatingRepository()
+        org.junit.Assert.assertFalse(repo.removeReview("nonexistent", "user-1"))
+
+        repo.rateCampsite("campsite-1", "user-1", 5, reviewText = "Spam review")
+        org.junit.Assert.assertTrue(repo.removeReview("campsite-1", "user-1"))
+        org.junit.Assert.assertFalse(repo.removeReview("campsite-1", "user-1"))
+    }
+
+    @Test
+    fun rateCampsite_whenPreviouslyRemovedAndUpdatedWithoutNewReview_preservesReviewRemoved() =
         runBlocking {
             val initial = Rating(
                 id = "campsite-1_user-1",
@@ -178,7 +233,7 @@ class FakeRatingRepositoryTest {
                 stars = 3,
                 reviewText = "Inappropriate content",
                 createdAt = 1000L,
-                removed = true,
+                reviewRemoved = true,
             )
             val repo = FakeRatingRepository(initial = listOf(initial))
 
@@ -190,13 +245,13 @@ class FakeRatingRepositoryTest {
                 now = 2000L,
             )
 
-            assertTrue(updated.removed)
+            assertTrue(updated.reviewRemoved)
             assertEquals(5, updated.stars)
             assertEquals("Inappropriate content", updated.reviewText)
         }
 
     @Test
-    fun rateCampsite_whenPreviouslyRemovedAndUpdatedWithNewReview_clearsRemoved() =
+    fun rateCampsite_whenPreviouslyRemovedAndUpdatedWithNewReview_clearsReviewRemoved() =
         runBlocking {
             val initial = Rating(
                 id = "campsite-1_user-1",
@@ -205,7 +260,7 @@ class FakeRatingRepositoryTest {
                 stars = 3,
                 reviewText = "Inappropriate content",
                 createdAt = 1000L,
-                removed = true,
+                reviewRemoved = true,
             )
             val repo = FakeRatingRepository(initial = listOf(initial))
 
@@ -217,7 +272,7 @@ class FakeRatingRepositoryTest {
                 now = 3000L,
             )
 
-            org.junit.Assert.assertFalse(updated.removed)
+            org.junit.Assert.assertFalse(updated.reviewRemoved)
             assertEquals(4, updated.stars)
             assertEquals("New genuine review", updated.reviewText)
         }

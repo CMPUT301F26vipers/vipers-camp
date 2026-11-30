@@ -1097,4 +1097,40 @@ class NotificationServiceTest {
         assertEquals(NotificationType.LOTTERY_INVITE, inboxItem.type)
         assertTrue(inboxItem.shownOnDevice)
     }
+
+    @Test
+    fun sendCampsiteRemovedNotices_notifiesOptedInUsersWithReasonAndDeterministicIds() = runBlocking {
+        val hinton = campsites.getCampsite("hinton")!!
+
+        service.sendCampsiteRemovedNotices(
+            campsite = hinton,
+            recipientIds = listOf("sam", "riley", "sam", "jo"),
+            reason = "  Repeated policy violations  ",
+            now = 9_000L,
+        )
+
+        val samNotice = notifications.getNotificationsFor("sam").single()
+        assertEquals("removed_campsite_hinton_sam", samNotice.id)
+        assertEquals(NotificationType.CAMPSITE_REMOVED, samNotice.type)
+        assertEquals("hinton", samNotice.campsiteId)
+        assertEquals(9_000L, samNotice.createdAt)
+        assertTrue(samNotice.message.contains("Hinton Ridge Campground"))
+        assertTrue(samNotice.message.contains("Repeated policy violations"))
+
+        assertEquals(1, notifications.getNotificationsFor("jo").size)
+        // Riley opted out of notifications
+        assertTrue(notifications.getNotificationsFor("riley").isEmpty())
+    }
+
+    @Test
+    fun sendCampsiteRemovedNotices_skipsBlankReasonAndDeduplicatesRetries() = runBlocking {
+        val hinton = campsites.getCampsite("hinton")!!
+
+        service.sendCampsiteRemovedNotices(hinton, listOf("sam"), reason = "   ", now = 9_000L)
+        service.sendCampsiteRemovedNotices(hinton, listOf("sam"), reason = "   ", now = 9_500L)
+
+        val notice = notifications.getNotificationsFor("sam").single()
+        assertFalse(notice.message.contains("Reason:"))
+        assertEquals("removed_campsite_hinton_sam", notice.id)
+    }
 }

@@ -430,6 +430,10 @@ An entrant with a completed stay can write a short review in the same dialog as 
 author display name from `ProfileRepository.getDisplayName(userId)`, star rating, and formatted date.
 Removed reviews (`removed = true`, US 03.10.01) and ratings without review text are not shown.
 
+- **Removing a review (US 03.10.01):** An administrator can remove a policy-violating review.
+  `RatingRepository.removeReview(campsiteId, userId)` marks the rating record `removed = true`,
+  excluding it from `hasVisibleReview` without deleting the star rating or altering campsite stats.
+
 | Field | Type | Notes |
 |---|---|---|
 | id | string | `campsiteId_userId` |

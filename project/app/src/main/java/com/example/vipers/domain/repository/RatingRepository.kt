@@ -29,4 +29,10 @@ interface RatingRepository {
 
     /** All ratings given to [campsiteId]. */
     suspend fun getRatingsForCampsite(campsiteId: String): List<Rating>
+
+    /**
+     * Soft-deletes a review written by [userId] on [campsiteId] (US 03.10.01).
+     * Sets `removed = true`, leaving the star rating intact. Returns true if successful.
+     */
+    suspend fun removeReview(campsiteId: String, userId: String): Boolean
 }
