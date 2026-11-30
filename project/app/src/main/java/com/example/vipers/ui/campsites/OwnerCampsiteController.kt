@@ -94,8 +94,13 @@ class OwnerCampsiteController(
         loading = true
         error = null
         try {
-            campsite = campsiteRepository.getCampsite(campsiteId)
-            val loaded = lotteryRepository.getLotteriesForCampsite(campsiteId)
+            val foundCampsite = campsiteRepository.getCampsite(campsiteId)?.takeIf { !it.removed }
+            campsite = foundCampsite
+            val loaded = if (foundCampsite != null) {
+                lotteryRepository.getLotteriesForCampsite(campsiteId)
+            } else {
+                emptyList()
+            }
             entrySummaries = loaded.associate { lottery ->
                 lottery.id to entrySummary(lotteryRepository.getEntries(lottery.id))
             }

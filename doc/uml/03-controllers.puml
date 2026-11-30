@@ -266,12 +266,19 @@ package "controllers (ViewModels)" {
     profiles: List<UserProfile>
     images: List<ImageAsset>
     messageLogs: List<MessageLogConversation>
+    isRemoving: Boolean
+    removeSuccess: Boolean
+    removeFailed: Boolean
+    removeError: String?
     loadCampsites()
     loadProfiles()
     loadImages()
     loadMessageLogs()
     getOwnerName(ownerId: String): String
     getConversation(reservationId: String): MessageLogConversation?
+    removeCampsite(campsite: Campsite)
+    suspend fetchRemoveCampsite(campsite: Campsite, now: Long, today: LocalDate)
+    clearRemovalState()
   }
 
   class MessageController <<planned>> #EEEEEE;line:999999;line.dashed;text:777777 {
@@ -388,6 +395,7 @@ AdminController ..> ProfileRepository
 AdminController ..> ImageRepository
 AdminController ..> MessageRepository
 AdminController ..> ReservationRepository
+AdminController ..> DeletionService
 MessageController ..> MessageRepository
 MessageController ..> NotificationService
 

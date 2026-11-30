@@ -1,7 +1,7 @@
 /*
  * BrowseCampsitesScreen.kt
- * Shows the list of campsites for admins (US 03.04.01, mockup A02).
- * Known issues: campsite removal is added in US 03.01.01.
+ * Shows the list of campsites for admins, with campsite removal (US 03.01.01, US 03.04.01, mockup A02, A03).
+ * Known issues: none.
  */
 package com.example.vipers.ui.admin
 
@@ -21,19 +21,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,6 +58,14 @@ fun BrowseCampsitesScreen(
     controller: AdminController = viewModel(factory = AdminController.Factory)
 ) {
     var searchText by rememberSaveable { mutableStateOf("") }
+    var campsiteToRemove by remember { mutableStateOf<Campsite?>(null) }
+
+    LaunchedEffect(controller.removeSuccess) {
+        if (controller.removeSuccess) {
+            campsiteToRemove = null
+            controller.clearRemovalState()
+        }
+    }
 
     val filteredCampsites = controller.campsites.filter {
         it.matchesSearch(searchText)
@@ -141,13 +155,125 @@ fun BrowseCampsitesScreen(
                         BrowseCampsiteItem(
                             campsite = campsite,
                             ownerName = controller.getOwnerName(campsite.ownerId),
-                            onClick = { onOpenCampsite(campsite.id) }
+                            onClick = { onOpenCampsite(campsite.id) },
+                            onRemove = {
+                                controller.clearRemovalState()
+                                campsiteToRemove = campsite
+                            }
                         )
                     }
                 }
             }
         }
     }
+
+    if (campsiteToRemove != null) {
+        val campsite = campsiteToRemove!!
+        RemoveCampsiteDialog(
+            campsite = campsite,
+            controller = controller,
+            onDismiss = {
+                campsiteToRemove = null
+                controller.clearRemovalState()
+            },
+            onConfirm = {
+                controller.removeCampsite(campsite)
+            }
+        )
+    }
+}
+
+/** Confirmation dialog for removing a campsite (US 03.01.01, mockup A03). */
+@Composable
+private fun RemoveCampsiteDialog(
+    campsite: Campsite,
+    controller: AdminController,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = {
+            if (!controller.isRemoving) {
+                onDismiss()
+            }
+        },
+        title = {
+            Text("Remove ${campsite.name}?")
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Are you sure you want to remove ${campsite.name}? This will take the campsite " +
+                        "out of listings, cancel its active reservations, and close affected lotteries. " +
+                        "Multi-campsite lotteries will remain active if other eligible campsites are still available.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                if (controller.isRemoving) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .testTag("removal_progress")
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Removing campsite…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (controller.removeFailed) {
+                    Text(
+                        text = controller.removeError ?: "Unable to remove campsite.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .testTag("removal_error")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (!controller.isRemoving) {
+                        onConfirm()
+                    }
+                },
+                enabled = !controller.isRemoving,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("confirm_remove_button")
+            ) {
+                Text("Remove")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                enabled = !controller.isRemoving,
+                modifier = Modifier.testTag("cancel_remove_button")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 /** Displays a campsite in the admin list. */
@@ -155,7 +281,8 @@ fun BrowseCampsitesScreen(
 private fun BrowseCampsiteItem(
     campsite: Campsite,
     ownerName: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -196,6 +323,20 @@ private fun BrowseCampsiteItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Button(
+                onClick = onRemove,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("button_remove_${campsite.id}")
+            ) {
+                Text("Remove")
             }
         }
     }
