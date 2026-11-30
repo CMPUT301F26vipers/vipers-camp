@@ -502,6 +502,32 @@ class DeletionServiceTest {
     }
 
     @Test
+    fun removeCampsite_creatorLastCampsiteFromUndrawnSharedLottery_retiresLotteryAndRemovesEntries() = runBlocking {
+        val undrawnShared = Lottery(
+            id = "undrawn-creator-shared",
+            ownerId = "alex",
+            ownerIds = listOf("alex", "sam"),
+            campsiteIds = listOf("alex-site", "sams-site"),
+            waitingUserIds = listOf("kim"),
+            drawnAt = null,
+        )
+        val sharedRepo = FakeLotteryRepository(
+            initialLotteries = listOf(undrawnShared),
+            initialEntries = listOf(entry("undrawn-creator-shared", "kim", EntryStatus.WAITING)),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+
+        serviceWith(lotteryRepository = sharedRepo).removeCampsite(campsites.getCampsite("alex-site")!!, now, today)
+
+        assertTrue(campsites.getCampsite("alex-site")!!.removed)
+        assertFalse(campsites.getCampsite("sams-site")!!.removed)
+        val retired = sharedRepo.getLottery("undrawn-creator-shared")!!
+        assertTrue(retired.removed)
+        assertEquals(EntryStatus.REMOVED, sharedRepo.getEntry("undrawn-creator-shared", "kim")?.status)
+    }
+
+    @Test
     fun removeCampsite_whenCleanupReportsRemovedButActiveLotteryStillContainsCampsite_throwsAndKeepsCampsiteAndPhoto() =
         runBlocking {
             val shared = Lottery(

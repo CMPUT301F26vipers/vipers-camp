@@ -1855,4 +1855,57 @@ class LotteryControllerTest {
         assertEquals(listOf(campsiteId, "camp-co"), saved.campsiteIds)
         assertEquals(listOf(ownerId, "co-owner"), saved.ownerIds)
     }
+
+    @Test
+    fun editMode_whenBaselinePendingInviteAcceptedAndRemovedBeforeUnrelatedSave_doesNotReattachOrReinvite() = runTest {
+        val now = 1_000L
+        val n0 = "2027-06-01"
+        campsiteRepository.addCampsite(Campsite(id = campsiteId, ownerId = ownerId, name = "Creator Site"))
+        campsiteRepository.addCampsite(Campsite(id = "camp-co", ownerId = "co-owner", name = "Co-Owner Site"))
+        campsiteRepository.saveAvailability(AvailabilityCalendar(campsiteId, openNights = listOf(n0)))
+        campsiteRepository.saveAvailability(AvailabilityCalendar("camp-co", openNights = listOf(n0)))
+        val notifs = com.example.vipers.data.fake.FakeNotificationRepository()
+        lotteryRepository.notificationRepository = notifs
+
+        val lotteryId = lotteryRepository.addLottery(
+            Lottery(
+                ownerId = ownerId,
+                campsiteIds = listOf(campsiteId),
+                pendingCampsiteIds = listOf("camp-co"),
+                nightsOffered = listOf(n0),
+                registrationStart = 2_000L,
+                registrationEnd = 3_000L,
+                bookingStart = 4_000L,
+                bookingEnd = 5_000L,
+                winnersCount = 1,
+            ),
+        )
+
+        val editController = LotteryController(campsiteRepository, lotteryRepository, ownerId, "")
+        editController.fetchLotteryForEdit(lotteryId, now = now)
+        assertEquals(setOf("camp-co"), editController.pendingInviteCampsiteIds)
+
+        // While Edit is open, co-owner accepts the invite and then removes their campsite
+        assertEquals(
+            com.example.vipers.domain.repository.AcceptInviteResult.Accepted,
+            lotteryRepository.acceptInvite(lotteryId, "camp-co", "co-owner", now),
+        )
+        assertEquals(
+            com.example.vipers.domain.repository.RemoveCampsiteFromLotteryResult.Removed,
+            lotteryRepository.removeCampsiteFromLottery(lotteryId, "camp-co", "co-owner", now),
+        )
+
+        // Saving an unrelated edit must neither reattach camp-co nor re-invite it
+        editController.onWinnersCountChange("2")
+        editController.saveLottery(now = now)
+
+        assertTrue(editController.saved)
+        assertNull(editController.error)
+        val after = lotteryRepository.getLottery(lotteryId)!!
+        assertEquals(2, after.winnersCount)
+        assertEquals(listOf(campsiteId), after.campsiteIds)
+        assertEquals(listOf(ownerId), after.ownerIds)
+        assertTrue(after.pendingCampsiteIds.isEmpty())
+        assertTrue(notifs.getNotificationsFor("co-owner").single().read)
+    }
 }

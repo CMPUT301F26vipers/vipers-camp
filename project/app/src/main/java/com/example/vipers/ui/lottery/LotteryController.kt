@@ -918,7 +918,7 @@ class LotteryController(
         val submittedIds = lottery.campsiteIds.filter { it.isNotBlank() }.distinct()
         val coOwnerIds = acceptedCoOwnerCampsites.map { it.id }.toSet()
         val creatorSubmittedIds = submittedIds.filter { it !in coOwnerIds }
-        if (submittedIds.isEmpty() || (acceptedCoOwnerCampsites.isNotEmpty() && creatorSubmittedIds.isEmpty())) {
+        if (creatorSubmittedIds.isEmpty()) {
             error = "Select a campsite"
             return
         }
@@ -929,25 +929,26 @@ class LotteryController(
         }
 
         val baseline = loadedLottery ?: lotteryRepository.getLottery(lottery.id)
-        val baselinePending = baseline?.pendingCampsiteIds?.toSet().orEmpty()
-        val invitedIds = lottery.pendingCampsiteIds.filter { it.isNotBlank() && it !in submittedIds }.distinct()
-        val addedPendingIds = invitedIds.filter { it !in baselinePending }
+        val baselinePending = baseline?.pendingCampsiteIds?.toSet().orEmpty() + pendingInviteCampsiteIds
+        val addedPendingIds = lottery.pendingCampsiteIds
+            .filter { it.isNotBlank() && it !in creatorSubmittedIds && it !in coOwnerIds && it !in baselinePending }
+            .distinct()
         val inviteError = verifyInvitableActive(addedPendingIds)
         if (inviteError != null) {
             error = inviteError
             return
         }
 
-        val normalized = lottery.copy(campsiteIds = submittedIds, pendingCampsiteIds = invitedIds)
+        val normalized = lottery.copy(campsiteIds = creatorSubmittedIds, pendingCampsiteIds = addedPendingIds)
         if (baseline != null) {
             val storedIds = baseline.campsiteIds.filter { it.isNotBlank() }.toSet()
             val storedNights = baseline.nightsOffered.toSet()
             val hasAddedNight = normalized.nightsOffered.any { it !in storedNights }
-            val idsToCheck = submittedIds.filter { cid -> cid !in storedIds || hasAddedNight }
+            val idsToCheck = creatorSubmittedIds.filter { cid -> cid !in storedIds || hasAddedNight }
             if (idsToCheck.isNotEmpty()) {
                 val freshCalendars = idsToCheck.associateWith { campsiteRepository.getAvailability(it) }
                 calendarsByCampsiteId = calendarsByCampsiteId + freshCalendars
-                val validationDraft = normalized.copy(campsiteIds = submittedIds)
+                val validationDraft = normalized.copy(campsiteIds = creatorSubmittedIds)
                 val conflicts = conflictingOfferedNights(validationDraft, freshCalendars, storedLottery = baseline)
                 if (conflicts.isNotEmpty()) {
                     updateConflictState(conflicts)

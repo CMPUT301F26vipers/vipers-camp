@@ -103,7 +103,7 @@ class DeletionService(
         val handledIds = mutableSetOf<String>()
         for (lottery in acceptedLotteries) {
             handledIds.add(lottery.id)
-            if (hasNoOtherCampsite(lottery, campsite.id)) {
+            if (shouldRetireLottery(lottery, campsite)) {
                 removeLottery(lottery)
             } else {
                 detachCampsiteFromLottery(lottery.id, campsite, now)
@@ -156,11 +156,17 @@ class DeletionService(
         }
     }
 
-    // True if every campsite [lottery] covers, other than [removingId], is already removed.
-    private suspend fun hasNoOtherCampsite(lottery: Lottery, removingId: String): Boolean =
-        lottery.campsiteIds.all { id ->
-            id == removingId || campsiteRepository.getCampsite(id)?.removed != false
-        }
+    // Retire a lottery when no other active campsite remains, or when an undrawn lottery loses
+    // its creator's last active campsite (drawn lotteries with remaining sites stay usable for winners).
+    private suspend fun shouldRetireLottery(lottery: Lottery, removing: Campsite): Boolean {
+        val remainingActive = lottery.campsiteIds
+            .filter { it != removing.id }
+            .mapNotNull { id -> campsiteRepository.getCampsite(id)?.takeIf { !it.removed } }
+        if (remainingActive.isEmpty()) return true
+        return lottery.drawnAt == null &&
+            lottery.isCreatedBy(removing.ownerId) &&
+            remainingActive.none { it.ownerId == lottery.ownerId }
+    }
 
     // Takes everyone off [lottery], then marks it removed so it's never drawn or shown as open.
     private suspend fun removeLottery(lottery: Lottery) {
