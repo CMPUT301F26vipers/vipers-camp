@@ -41,8 +41,16 @@ interface CampsiteRepository {
     suspend fun updateCampsite(campsite: Campsite)
 
     /**
-     * Marks the campsite with this [id] as removed, so it's hidden everywhere (e.g. when its
-     * owner deletes their profile, US 01.08.01). Does nothing if there is none.
+     * Persists and awaits `deleting = true` on [id] before removal cleanup begins, so concurrent
+     * lottery creation, editing, or invite acceptance cannot newly attach this campsite while keeping
+     * it reachable for deletion retries. Does nothing if there is none.
+     */
+    suspend fun markCampsiteDeleting(id: String)
+
+    /**
+     * Marks the campsite with this [id] as removed (`removed = true`, `deleting = false`) and
+     * awaits the write, so it's hidden everywhere (e.g. when its owner deletes their profile,
+     * US 01.08.01). Does nothing if there is none.
      */
     suspend fun removeCampsite(id: String)
 

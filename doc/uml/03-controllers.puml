@@ -110,6 +110,7 @@ package "controllers (ViewModels)" {
   class CampsiteDetailsController <<ViewModel>> {
     campsite: Campsite?
     activeLottery: Lottery?
+    otherOpenLotteries: List<Lottery>
     userEntry: LotteryEntry?
     isJoined: Boolean
     isFull: Boolean
@@ -177,7 +178,11 @@ package "controllers (ViewModels)" {
   class LotteryController <<ViewModel>> {
     campsite: Campsite?
     ownedCampsites: List<Campsite>
+    acceptedCoOwnerCampsites: List<Campsite>
+    invitableCampsites: List<Campsite>
     selectedCampsiteIds: Set<String>
+    selectedInviteCampsiteIds: Set<String>
+    pendingInviteCampsiteIds: Set<String>
     availableNights: List<String>
     selectedNights: Set<String>
     conflictingNights: Set<String>
@@ -187,6 +192,7 @@ package "controllers (ViewModels)" {
     suspend fetchCampsiteData()
     suspend fetchLotteryForEdit(lotteryId: String, now: Long)
     toggleCampsite(targetCampsiteId: String, checked: Boolean)
+    toggleInviteCampsite(targetCampsiteId: String, checked: Boolean)
     onConfirmRemoveIneligibleChange(confirmed: Boolean)
     toggleNight(night: String, checked: Boolean)
     saveLottery(now: Long?)
@@ -196,9 +202,12 @@ package "controllers (ViewModels)" {
     lottery: Lottery?
     waitingEntries: List<LotteryEntry>
     userEntry: LotteryEntry?
+    activeCampsites: List<Campsite>
+    pendingInvitedCampsites: List<Campsite>
     isJoined: Boolean
     canLeave: Boolean
     isFull: Boolean
+    isCreator: Boolean
     isOwner: Boolean
     isDrawing: Boolean
     drawMessage: String?
@@ -206,6 +215,9 @@ package "controllers (ViewModels)" {
     suspend fetchData()
     suspend performJoin(groupSize: Int, now: Long): Boolean
     suspend performLeave(): Boolean
+    suspend performAcceptInvite(campsiteId: String, now: Long): Boolean
+    suspend performRemoveOwnCampsite(campsiteId: String, now: Long): Boolean
+    canRemoveCampsite(site: Campsite, now: Long): Boolean
     suspend drawLottery(): LotteryDrawResult
     canDraw(now: Long): Boolean
     drawNow()
@@ -216,8 +228,10 @@ package "controllers (ViewModels)" {
     lottery: Lottery?
     entries: List<LotteryEntry>
     names: Map<String, String>
+    hasAccess: Boolean
     isDrawn: Boolean
     countLabel: String
+    reload()
     suspend watch()
   }
 
@@ -340,13 +354,16 @@ package "services" {
     suspend markRead(id: String)
     suspend sendDrawResults(result: DrawResult, now: Long)
     suspend prepareReplacementWinNotice(lottery: Lottery, recipientId: String, promotedAt: Long): Notification?
+    suspend sendOwnerBroadcast(senderId: String, lotteryId: String, message: String, batchId: String?, now: Long): OwnerBroadcastResult
     suspend sendCampsiteRemovedNotices(campsite: Campsite, recipientIds: List<String>, reason: String?, now: Long)
+    {static} lotteryInviteNoticeId(lotteryId: String, campsiteId: String): String
+    {static} lotteryInviteNotice(lottery: Lottery, campsite: Campsite, now: Long): Notification
   }
 
   class LotteryDrawer {
     random: Random
     suspend drawLottery(lotteryId: String, now: Long): LotteryDrawResult
-    suspend drawNow(lotteryId: String, now: Long): LotteryDrawResult
+    suspend drawNow(lotteryId: String, now: Long, callerId: String?): LotteryDrawResult
     suspend declineAndDrawReplacement(lotteryId: String, decliningUserId: String, now: Long): ReplacementDrawResult
   }
 
@@ -427,6 +444,7 @@ LotteryController ..> LotteryRepository
 LotteryDetailsController ..> LotteryRepository
 LotteryDetailsController ..> ProfileRepository
 LotteryDetailsController ..> CampsiteRepository
+LotteryDetailsController ..> NotificationRepository
 LotteryDetailsController ..> LotteryDrawer
 WaitingListController ..> LotteryRepository
 WaitingListController ..> ProfileRepository

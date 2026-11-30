@@ -638,8 +638,11 @@ class AdminController(
                 return
             }
 
-            if (current.id !in failedOwnerRemovalIds &&
-                campsiteRepository.getCampsitesByOwner(current.id).isEmpty()
+            if (
+                current.id !in failedOwnerRemovalIds &&
+                campsiteRepository.getCampsitesByOwner(current.id).isEmpty() &&
+                lotteryRepository?.getLotteriesByCreator(current.id)
+                    ?.any { it.hasCreatorAccess(current.id) } != true
             ) {
                 removeOwnerFailed = true
                 removeOwnerError = "User does not own any active campsites."

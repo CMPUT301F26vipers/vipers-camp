@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.LotteryStatus
 import com.example.vipers.ui.common.TopBar
@@ -74,6 +76,7 @@ fun LotteryDetailsScreen(
     var showJoinDialog by remember { mutableStateOf(false) }
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showDrawDialog by remember { mutableStateOf(false) }
+    var pendingRemoveCampsite by remember { mutableStateOf<Campsite?>(null) }
     var groupSizeText by remember { mutableStateOf("1") }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -135,9 +138,117 @@ fun LotteryDetailsScreen(
                             HorizontalDivider()
                         }
 
+                        if (controller.pendingInvitedCampsites.isNotEmpty() ||
+                            controller.inviteMessage != null ||
+                            controller.inviteError != null
+                        ) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("lottery_invite_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Lottery Invitation",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        controller.pendingInvitedCampsites.forEach { invitedSite ->
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    "You are invited to list ${invitedSite.name} in this lottery."
+                                                )
+                                                Button(
+                                                    onClick = { controller.acceptInvite(invitedSite.id) },
+                                                    enabled = controller.acceptingCampsiteId == null &&
+                                                        controller.removingCampsiteId == null,
+                                                    modifier = Modifier.testTag("button_accept_invite_${invitedSite.id}")
+                                                ) {
+                                                    Text(
+                                                        if (controller.acceptingCampsiteId == invitedSite.id) {
+                                                            "Accepting..."
+                                                        } else {
+                                                            "Accept Invite"
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        controller.inviteMessage?.let { msg ->
+                                            Text(
+                                                text = msg,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.testTag("invite_message")
+                                            )
+                                        }
+                                        controller.inviteError?.let { err ->
+                                            Text(
+                                                text = err,
+                                                color = MaterialTheme.colorScheme.error,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                modifier = Modifier.testTag("invite_error")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         item {
                             val campsitesCovered = controller.activeCampsiteCount ?: currentLottery.campsiteIds.size
                             Text("Campsites Covered: $campsitesCovered")
+                            controller.activeCampsites.forEach { site ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("covered_campsite_${site.id}"),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "• ${site.name}",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (controller.canRemoveCampsite(site, now)) {
+                                        TextButton(
+                                            onClick = { pendingRemoveCampsite = site },
+                                            enabled = controller.removingCampsiteId == null &&
+                                                controller.acceptingCampsiteId == null,
+                                            modifier = Modifier.testTag("button_remove_campsite_${site.id}")
+                                        ) {
+                                            Text("Remove", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
+                            controller.campsiteActionMessage?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .testTag("campsite_action_message")
+                                )
+                            }
+                            controller.campsiteActionError?.let { err ->
+                                Text(
+                                    text = err,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .testTag("campsite_action_error")
+                                )
+                            }
                             if (!currentLottery.nightsDescription.isNullOrBlank()) {
                                 Text("Description: ${currentLottery.nightsDescription}")
                             }
@@ -197,11 +308,13 @@ fun LotteryDetailsScreen(
                                         .padding(top = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    OutlinedButton(
-                                        onClick = onEditLottery,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Edit Lottery")
+                                    if (controller.isCreator) {
+                                        OutlinedButton(
+                                            onClick = onEditLottery,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Edit Lottery")
+                                        }
                                     }
 
                                     Button(
@@ -520,6 +633,43 @@ fun LotteryDetailsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDrawDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    pendingRemoveCampsite?.let { site ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveCampsite = null },
+            title = { Text("Remove campsite?") },
+            text = {
+                val lastCoOwnerWarning = if (!controller.isCreator &&
+                    controller.activeCampsites.count { it.ownerId == site.ownerId } <= 1
+                ) {
+                    " This is your last campsite in this lottery, so removing it will also end your owner access."
+                } else {
+                    ""
+                }
+                Text("Remove ${site.name} from this lottery?$lastCoOwnerWarning")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRemoveCampsite = null
+                        controller.removeOwnCampsite(site.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_remove_campsite_button")
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveCampsite = null }) {
                     Text("Cancel")
                 }
             }

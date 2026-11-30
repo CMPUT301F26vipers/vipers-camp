@@ -399,6 +399,58 @@ class CampsiteDetailsControllerTest {
     }
 
     @Test
+    fun fetchData_whenUserIsAcceptedCoOwnerOnActiveLottery_treatsUserAsOwnerAndBlocksJoin() {
+        val shared = lottery("shared", "2027-04-20T09:00", "2027-05-01T15:00").copy(
+            ownerId = "owner-priya",
+            ownerIds = listOf("owner-priya", "co-owner-dan"),
+            campsiteIds = listOf("hinton", "dans-site"),
+        )
+        val controller = loadedController(
+            campsiteId = "hinton",
+            lotteries = listOf(shared),
+            currentUserId = "co-owner-dan",
+        )
+        assertTrue(controller.isOwner)
+        assertFalse(controller.canJoin)
+    }
+
+    @Test
+    fun fetchData_exposesOtherOpenLotteriesWhilePreservingPrimaryAndActiveWin() {
+        val early = lottery("early", "2027-04-20T09:00", "2027-05-01T15:00")
+        val shared = lottery("shared", "2027-04-22T09:00", "2027-05-08T15:00").copy(
+            ownerId = "owner-dan",
+            ownerIds = listOf("owner-dan", "owner-priya"),
+            campsiteIds = listOf("dans-site", "hinton"),
+        )
+        val controller = loadedController(
+            lotteries = listOf(shared, early),
+            currentUserId = "entrant-1",
+        )
+        assertEquals("early", controller.activeLottery?.id)
+        assertEquals(listOf("shared"), controller.otherOpenLotteries.map { it.id })
+
+        val activeWon = lottery("won-lot", "2027-04-01T09:00", "2027-04-10T15:00").copy(
+            drawnAt = at("2027-04-11T10:00"),
+            bookingStart = at("2027-04-12T00:00"),
+            bookingEnd = at("2027-05-20T23:59"),
+        )
+        val wonEntry = LotteryEntry(
+            id = "won-lot_entrant-1",
+            lotteryId = "won-lot",
+            userId = "entrant-1",
+            status = EntryStatus.WON,
+        )
+        val withWin = loadedController(
+            lotteries = listOf(shared, early, activeWon),
+            currentUserId = "entrant-1",
+            entries = listOf(wonEntry),
+        )
+        assertEquals("won-lot", withWin.activeLottery?.id)
+        assertEquals(EntryStatus.WON, withWin.userEntry?.status)
+        assertEquals(listOf("early", "shared"), withWin.otherOpenLotteries.map { it.id })
+    }
+
+    @Test
     fun fetchData_loadsRatingsForCampsite() = runBlocking {
         val r1 = Rating(id = "hinton_user1", campsiteId = "hinton", userId = "user1", stars = 4)
         val r2 = Rating(id = "hinton_user2", campsiteId = "hinton", userId = "user2", stars = 5)

@@ -26,10 +26,12 @@ import com.example.vipers.domain.model.NotificationType
 import com.example.vipers.domain.model.Reservation
 import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.model.UserProfile
+import com.example.vipers.domain.repository.AcceptInviteResult
 import com.example.vipers.domain.repository.CampsiteRepository
 import com.example.vipers.domain.repository.ImageRepository
 import com.example.vipers.domain.repository.LotteryRepository
 import com.example.vipers.domain.repository.ProfileRepository
+import com.example.vipers.domain.repository.RemoveCampsiteFromLotteryResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -101,10 +103,11 @@ class DeletionServiceTest {
 
     private fun serviceWith(
         profileRepository: ProfileRepository = profiles,
+        campsiteRepository: CampsiteRepository = campsites,
         lotteryRepository: LotteryRepository = lotteries,
     ) = DeletionService(
-        profileRepository, campsites, lotteryRepository, reservations, images,
-        NotificationService(notifications, campsites, profileRepository, lotteryRepository),
+        profileRepository, campsiteRepository, lotteryRepository, reservations, images,
+        NotificationService(notifications, campsiteRepository, profileRepository, lotteryRepository),
     )
 
     private lateinit var samsBooking: String
@@ -356,6 +359,564 @@ class DeletionServiceTest {
         val kimsNotices = notifications.getNotificationsFor("kim")
         assertEquals(listOf("cancelled_$kimsBooking"), kimsNotices.map { it.id })
     }
+
+    @Test
+    fun removeCampsite_coOwnerCampsite_updatesCampsiteIdsAndOwnerIdsWhilePreservingEntrantsAndMetadata() = runBlocking {
+        campsites.addCampsite(Campsite(id = "sams-extra", ownerId = "sam", name = "Sam's Extra"))
+        val drawnLot = Lottery(
+            id = "co-drawn-lot",
+            ownerId = "alex",
+            ownerIds = listOf("alex", "sam"),
+            campsiteIds = listOf("alex-site", "sams-site", "sams-extra"),
+            waitingUserIds = listOf("kim"),
+            drawnAt = now - 5_000L,
+            participantCount = 4,
+            winnerCount = 1,
+        )
+        val extraLotRepo = FakeLotteryRepository(
+            initialLotteries = listOf(drawnLot),
+            initialEntries = listOf(
+                entry("co-drawn-lot", "kim", EntryStatus.WAITING),
+                entry("co-drawn-lot", "lee", EntryStatus.WON),
+            ),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+        val extraService = serviceWith(lotteryRepository = extraLotRepo)
+
+        // Removing 1 of Sam's 2 co-owner campsites keeps Sam in ownerIds and preserves waitingUserIds/entries/metadata
+        extraService.removeCampsite(campsites.getCampsite("sams-site")!!, now, today)
+        val afterFirst = extraLotRepo.getLottery("co-drawn-lot")!!
+        assertEquals(listOf("alex-site", "sams-extra"), afterFirst.campsiteIds)
+        assertEquals(listOf("alex", "sam"), afterFirst.ownerIds)
+        assertEquals(listOf("kim"), afterFirst.waitingUserIds)
+        assertEquals(4, afterFirst.participantCount)
+        assertEquals(1, afterFirst.winnerCount)
+        assertEquals(EntryStatus.WAITING, extraLotRepo.getEntry("co-drawn-lot", "kim")?.status)
+        assertEquals(EntryStatus.WON, extraLotRepo.getEntry("co-drawn-lot", "lee")?.status)
+
+        // Removing Sam's remaining co-owner campsite drops Sam from ownerIds while keeping lottery & draw metadata
+        extraService.removeCampsite(campsites.getCampsite("sams-extra")!!, now, today)
+        val afterSecond = extraLotRepo.getLottery("co-drawn-lot")!!
+        assertFalse(afterSecond.removed)
+        assertEquals(listOf("alex-site"), afterSecond.campsiteIds)
+        assertEquals(listOf("alex"), afterSecond.ownerIds)
+        assertEquals(listOf("kim"), afterSecond.waitingUserIds)
+        assertEquals(4, afterSecond.participantCount)
+    }
+
+    @Test
+    fun removeCampsite_whenSharedLotteryCleanupFails_throwsAndLeavesCampsiteRetryable() = runBlocking {
+        lotteries.removeLottery("sams-lottery")
+        lotteries.removeLottery("sams-two-sites")
+        val shared = lotteries.getLottery("shared-lottery")!!.copy(
+            ownerIds = listOf("alex", "sam"),
+        )
+        val sharedLotRepo = FakeLotteryRepository(
+            initialLotteries = listOf(shared),
+            initialEntries = listOf(entry("shared-lottery", "lee", EntryStatus.WAITING)),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+        var failCleanupOnce = true
+        val flakyLotRepo = object : LotteryRepository by sharedLotRepo {
+            override suspend fun removeCampsiteFromLottery(
+                lotteryId: String,
+                campsiteId: String,
+                callerId: String,
+                now: Long,
+                enforceEditable: Boolean,
+            ): RemoveCampsiteFromLotteryResult {
+                if (failCleanupOnce) {
+                    failCleanupOnce = false
+                    return RemoveCampsiteFromLotteryResult.Error("backend unavailable")
+                }
+                return sharedLotRepo.removeCampsiteFromLottery(
+                    lotteryId = lotteryId,
+                    campsiteId = campsiteId,
+                    callerId = callerId,
+                    now = now,
+                    enforceEditable = enforceEditable,
+                )
+            }
+        }
+        val flakyService = serviceWith(lotteryRepository = flakyLotRepo)
+        val samsSite = campsites.getCampsite("sams-site")!!
+
+        var caught: IllegalStateException? = null
+        try {
+            flakyService.removeCampsite(samsSite, now, today)
+        } catch (e: IllegalStateException) {
+            caught = e
+        }
+
+        assertNotNull(caught)
+        assertEquals("Unable to remove campsite from shared lottery.", caught?.message)
+        // Campsite and its photo and shared lottery membership remain intact for retry
+        assertFalse(campsites.getCampsite("sams-site")!!.removed)
+        assertNotNull(images.getImage("site-photo"))
+        assertEquals(listOf("alex-site", "sams-site"), sharedLotRepo.getLottery("shared-lottery")!!.campsiteIds)
+        assertEquals(listOf("alex", "sam"), sharedLotRepo.getLottery("shared-lottery")!!.ownerIds)
+
+        // Retrying succeeds and completes both shared-lottery cleanup and campsite soft-delete
+        flakyService.removeCampsite(samsSite, now, today)
+        assertTrue(campsites.getCampsite("sams-site")!!.removed)
+        assertNull(images.getImage("site-photo"))
+        assertEquals(listOf("alex-site"), sharedLotRepo.getLottery("shared-lottery")!!.campsiteIds)
+        assertEquals(listOf("alex"), sharedLotRepo.getLottery("shared-lottery")!!.ownerIds)
+    }
+
+    @Test
+    fun removeCampsite_creatorCampsiteWithRemainingCoOwnerCampsite_updatesMembershipAndPreservesLottery() = runBlocking {
+        val shared = Lottery(
+            id = "creator-shared-lot",
+            ownerId = "alex",
+            ownerIds = listOf("alex", "sam"),
+            campsiteIds = listOf("alex-site", "sams-site"),
+            waitingUserIds = listOf("kim"),
+            drawnAt = now - 5_000L,
+            participantCount = 3,
+            winnerCount = 1,
+        )
+        val sharedRepo = FakeLotteryRepository(
+            initialLotteries = listOf(shared),
+            initialEntries = listOf(
+                entry("creator-shared-lot", "kim", EntryStatus.WAITING),
+                entry("creator-shared-lot", "lee", EntryStatus.WON),
+            ),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+
+        serviceWith(lotteryRepository = sharedRepo).removeCampsite(campsites.getCampsite("alex-site")!!, now, today)
+
+        assertTrue(campsites.getCampsite("alex-site")!!.removed)
+        val surviving = sharedRepo.getLottery("creator-shared-lot")!!
+        assertFalse(surviving.removed)
+        assertEquals("alex", surviving.ownerId)
+        assertEquals(listOf("alex", "sam"), surviving.ownerIds)
+        assertEquals(listOf("sams-site"), surviving.campsiteIds)
+        assertEquals(listOf("kim"), surviving.waitingUserIds)
+        assertEquals(now - 5_000L, surviving.drawnAt)
+        assertEquals(3, surviving.participantCount)
+        assertEquals(1, surviving.winnerCount)
+        assertEquals(EntryStatus.WAITING, sharedRepo.getEntry("creator-shared-lot", "kim")?.status)
+        assertEquals(EntryStatus.WON, sharedRepo.getEntry("creator-shared-lot", "lee")?.status)
+    }
+
+    @Test
+    fun removeCampsite_creatorLastCampsiteFromUndrawnSharedLottery_retiresLotteryAndRemovesEntries() = runBlocking {
+        val undrawnShared = Lottery(
+            id = "undrawn-creator-shared",
+            ownerId = "alex",
+            ownerIds = listOf("alex", "sam"),
+            campsiteIds = listOf("alex-site", "sams-site"),
+            waitingUserIds = listOf("kim"),
+            drawnAt = null,
+        )
+        val sharedRepo = FakeLotteryRepository(
+            initialLotteries = listOf(undrawnShared),
+            initialEntries = listOf(entry("undrawn-creator-shared", "kim", EntryStatus.WAITING)),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+
+        serviceWith(lotteryRepository = sharedRepo).removeCampsite(campsites.getCampsite("alex-site")!!, now, today)
+
+        assertTrue(campsites.getCampsite("alex-site")!!.removed)
+        assertFalse(campsites.getCampsite("sams-site")!!.removed)
+        val retired = sharedRepo.getLottery("undrawn-creator-shared")!!
+        assertTrue(retired.removed)
+        assertEquals(EntryStatus.REMOVED, sharedRepo.getEntry("undrawn-creator-shared", "kim")?.status)
+    }
+
+    @Test
+    fun removeCampsite_whenCleanupReportsRemovedButActiveLotteryStillContainsCampsite_throwsAndKeepsCampsiteAndPhoto() =
+        runBlocking {
+            val shared = Lottery(
+                id = "postcheck-lot",
+                ownerId = "alex",
+                ownerIds = listOf("alex", "sam"),
+                campsiteIds = listOf("alex-site", "sams-site"),
+            )
+            val backingRepo = FakeLotteryRepository(
+                initialLotteries = listOf(shared),
+                campsiteRepository = campsites,
+                notificationRepository = notifications,
+            )
+            var skipActualCleanupOnce = true
+            val staleCleanupRepo = object : LotteryRepository by backingRepo {
+                override suspend fun removeCampsiteFromLottery(
+                    lotteryId: String,
+                    campsiteId: String,
+                    callerId: String,
+                    now: Long,
+                    enforceEditable: Boolean,
+                ): RemoveCampsiteFromLotteryResult {
+                    if (skipActualCleanupOnce) {
+                        skipActualCleanupOnce = false
+                        // Simulates cleanup reporting Removed while the active lottery still lists the campsite
+                        return RemoveCampsiteFromLotteryResult.Removed
+                    }
+                    return backingRepo.removeCampsiteFromLottery(
+                        lotteryId = lotteryId,
+                        campsiteId = campsiteId,
+                        callerId = callerId,
+                        now = now,
+                        enforceEditable = enforceEditable,
+                    )
+                }
+            }
+            val samsSite = campsites.getCampsite("sams-site")!!
+            val svc = serviceWith(lotteryRepository = staleCleanupRepo)
+
+            var caught: IllegalStateException? = null
+            try {
+                svc.removeCampsite(samsSite, now, today)
+            } catch (e: IllegalStateException) {
+                caught = e
+            }
+
+            assertNotNull(caught)
+            assertEquals("Unable to remove campsite from shared lottery.", caught?.message)
+            assertFalse(campsites.getCampsite("sams-site")!!.removed)
+            assertNotNull(images.getImage("site-photo"))
+            assertEquals(listOf("alex-site", "sams-site"), backingRepo.getLottery("postcheck-lot")!!.campsiteIds)
+
+            // Retry actually detaches the campsite and lets soft-deletion finish
+            svc.removeCampsite(samsSite, now, today)
+            assertTrue(campsites.getCampsite("sams-site")!!.removed)
+            assertNull(images.getImage("site-photo"))
+            assertEquals(listOf("alex-site"), backingRepo.getLottery("postcheck-lot")!!.campsiteIds)
+            assertEquals(listOf("alex"), backingRepo.getLottery("postcheck-lot")!!.ownerIds)
+        }
+
+    @Test
+    fun removeCampsite_clearsPendingInvitesAndHandlesBothAcceptanceOrderings() = runBlocking {
+        campsites.saveAvailability(AvailabilityCalendar("alex-site", openNights = listOf("2027-05-05")))
+        campsites.saveAvailability(AvailabilityCalendar("sams-site", openNights = listOf("2027-05-05")))
+
+        val backingRepo = FakeLotteryRepository(
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+        val pendingId = backingRepo.addLottery(
+            Lottery(
+                ownerId = "alex",
+                campsiteIds = listOf("alex-site"),
+                pendingCampsiteIds = listOf("sams-site"),
+                nightsOffered = listOf("2027-05-05"),
+                registrationStart = now - 5_000L,
+                registrationEnd = now + 50_000L,
+                bookingStart = now + 60_000L,
+                bookingEnd = now + 120_000L,
+            ),
+        )
+        val acceptedBeforeFlagId = backingRepo.addLottery(
+            Lottery(
+                ownerId = "alex",
+                campsiteIds = listOf("alex-site"),
+                pendingCampsiteIds = listOf("sams-site"),
+                nightsOffered = listOf("2027-05-05"),
+                registrationStart = now - 5_000L,
+                registrationEnd = now + 50_000L,
+                bookingStart = now + 60_000L,
+                bookingEnd = now + 120_000L,
+            ),
+        )
+
+        // Ordering 1: acceptance commits just BEFORE markCampsiteDeleting persists deleting=true
+        var acceptBeforeFlag = true
+        val racingCampsites = object : CampsiteRepository by campsites {
+            override suspend fun markCampsiteDeleting(id: String) {
+                if (acceptBeforeFlag && id == "sams-site") {
+                    acceptBeforeFlag = false
+                    assertEquals(
+                        AcceptInviteResult.Accepted,
+                        backingRepo.acceptInvite(acceptedBeforeFlagId, "sams-site", "sam", now),
+                    )
+                }
+                campsites.markCampsiteDeleting(id)
+            }
+        }
+
+        // Ordering 2: deletion flag has committed BEFORE concurrent acceptInvite runs during cleanup
+        var acceptAfterFlagResult: AcceptInviteResult? = null
+        val racingRepo = object : LotteryRepository by backingRepo {
+            override suspend fun removeCampsiteFromLottery(
+                lotteryId: String,
+                campsiteId: String,
+                callerId: String,
+                now: Long,
+                enforceEditable: Boolean,
+            ): RemoveCampsiteFromLotteryResult {
+                if (acceptAfterFlagResult == null && lotteryId == pendingId && campsiteId == "sams-site") {
+                    assertTrue(campsites.getCampsite("sams-site")!!.deleting)
+                    acceptAfterFlagResult = backingRepo.acceptInvite(pendingId, "sams-site", "sam", now)
+                }
+                return backingRepo.removeCampsiteFromLottery(
+                    lotteryId = lotteryId,
+                    campsiteId = campsiteId,
+                    callerId = callerId,
+                    now = now,
+                    enforceEditable = enforceEditable,
+                )
+            }
+        }
+
+        serviceWith(
+            campsiteRepository = racingCampsites,
+            lotteryRepository = racingRepo,
+        ).removeCampsite(campsites.getCampsite("sams-site")!!, now, today)
+
+        assertTrue(acceptAfterFlagResult is AcceptInviteResult.Error)
+        val removedSite = campsites.getCampsite("sams-site")!!
+        assertTrue(removedSite.removed)
+        assertFalse(removedSite.deleting)
+        assertNull(images.getImage("site-photo"))
+        assertTrue(backingRepo.getLotteriesForCampsite("sams-site").isEmpty())
+        assertTrue(backingRepo.getLotteriesWithPendingCampsite("sams-site").isEmpty())
+
+        val pendingLottery = backingRepo.getLottery(pendingId)!!
+        assertFalse(pendingLottery.removed)
+        assertEquals(listOf("alex-site"), pendingLottery.campsiteIds)
+        assertEquals(listOf("alex"), pendingLottery.ownerIds)
+        assertTrue(pendingLottery.pendingCampsiteIds.isEmpty())
+
+        val acceptedBeforeFlagLottery = backingRepo.getLottery(acceptedBeforeFlagId)!!
+        assertFalse(acceptedBeforeFlagLottery.removed)
+        assertEquals(listOf("alex-site"), acceptedBeforeFlagLottery.campsiteIds)
+        assertEquals(listOf("alex"), acceptedBeforeFlagLottery.ownerIds)
+        assertTrue(acceptedBeforeFlagLottery.pendingCampsiteIds.isEmpty())
+    }
+
+    @Test
+    fun removeCampsite_whenCleanupFailsAfterDeletingFlag_blocksAttachmentsUntilRetryFinishes() = runBlocking {
+        lotteries.removeLottery("sams-lottery")
+        lotteries.removeLottery("sams-two-sites")
+        campsites.saveAvailability(AvailabilityCalendar("alex-site", openNights = listOf("2027-05-05")))
+        campsites.saveAvailability(AvailabilityCalendar("sams-site", openNights = listOf("2027-05-05")))
+        val shared = lotteries.getLottery("shared-lottery")!!.copy(
+            ownerIds = listOf("alex", "sam"),
+        )
+        val repo = FakeLotteryRepository(
+            initialLotteries = listOf(shared),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+        val pendingId = repo.addLottery(
+            Lottery(
+                ownerId = "alex",
+                campsiteIds = listOf("alex-site"),
+                pendingCampsiteIds = listOf("sams-site"),
+                nightsOffered = listOf("2027-05-05"),
+                registrationStart = now - 5_000L,
+                registrationEnd = now + 50_000L,
+                bookingStart = now + 60_000L,
+                bookingEnd = now + 120_000L,
+            ),
+        )
+        var failOnce = true
+        val failingOnceRepo = object : LotteryRepository by repo {
+            override suspend fun removeCampsiteFromLottery(
+                lotteryId: String,
+                campsiteId: String,
+                callerId: String,
+                now: Long,
+                enforceEditable: Boolean,
+            ): RemoveCampsiteFromLotteryResult {
+                if (failOnce) {
+                    failOnce = false
+                    return RemoveCampsiteFromLotteryResult.Error("transient failure")
+                }
+                return repo.removeCampsiteFromLottery(lotteryId, campsiteId, callerId, now, enforceEditable)
+            }
+        }
+        val svc = serviceWith(lotteryRepository = failingOnceRepo)
+
+        try {
+            svc.removeCampsite(campsites.getCampsite("sams-site")!!, now, today)
+            fail("expected failure")
+        } catch (_: IllegalStateException) {
+            // expected
+        }
+
+        // Flagged site remains reachable for retry, yet rejected by Create/Edit/Accept
+        val flagged = campsites.getCampsite("sams-site")!!
+        assertTrue(flagged.deleting)
+        assertFalse(flagged.removed)
+        assertTrue(campsites.getCampsitesByOwner("sam").any { it.id == "sams-site" })
+        assertTrue(repo.acceptInvite(pendingId, "sams-site", "sam", now) is AcceptInviteResult.Error)
+        try {
+            repo.addLottery(Lottery(ownerId = "sam", campsiteIds = listOf("sams-site")))
+            fail("expected addLottery without invites to reject deleting site")
+        } catch (_: IllegalStateException) {
+            // expected
+        }
+
+        // Retry completes cleanup and clears deleting while setting removed=true
+        svc.removeCampsite(flagged, now, today)
+        val done = campsites.getCampsite("sams-site")!!
+        assertTrue(done.removed)
+        assertFalse(done.deleting)
+        assertNull(images.getImage("site-photo"))
+    }
+
+    @Test
+    fun removeOwner_survivingDrawnSharedLottery_revokesCreatorEvenOnRetryAndAllowsCoOwnerBroadcast() = runBlocking {
+        campsites.addCampsite(Campsite(id = "alex-extra", ownerId = "alex", name = "Alex's Extra"))
+        val survivingDrawn = Lottery(
+            id = "sams-surviving-drawn",
+            ownerId = "sam",
+            ownerIds = listOf("sam", "alex"),
+            campsiteIds = listOf("sams-site", "alex-site", "alex-extra"),
+            nightsOffered = listOf("2027-06-01", "2027-06-02"),
+            registrationStart = now - 20_000L,
+            registrationEnd = now - 10_000L,
+            bookingStart = now - 5_000L,
+            bookingEnd = now + 50_000L,
+            drawnAt = now - 9_000L,
+            participantCount = 2,
+            winnerCount = 1,
+        )
+        val drawnRepo = FakeLotteryRepository(
+            initialLotteries = listOf(survivingDrawn),
+            initialEntries = listOf(
+                entry("sams-surviving-drawn", "kim", EntryStatus.WON),
+                entry("sams-surviving-drawn", "lee", EntryStatus.LOST),
+            ),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+        reservations.addReservation(booking("kim", "alex", "alex-site"))
+        var failRevokeOnce = true
+        val flakyRepo = object : LotteryRepository by drawnRepo {
+            override suspend fun revokeCreatorAccess(lotteryId: String, creatorId: String) {
+                if (failRevokeOnce) {
+                    failRevokeOnce = false
+                    throw IOException("offline during revoke")
+                }
+                drawnRepo.revokeCreatorAccess(lotteryId, creatorId)
+            }
+        }
+        val drawnService = serviceWith(lotteryRepository = flakyRepo)
+
+        // Attempt 1 detaches Sam's campsites and deletes them, then fails during creator revocation
+        try {
+            drawnService.removeOwner("sam", reason = "Policy violation", now = now, today = today)
+            fail("expected IOException")
+        } catch (_: IOException) {
+            // expected
+        }
+        assertNotNull(profiles.getProfile("sam"))
+        assertTrue(campsites.getCampsitesByOwner("sam").isEmpty())
+        assertTrue(campsites.getCampsite("sams-site")!!.removed)
+
+        // Retry still finds surviving drawn lottery by creator ID and revokes Sam's access
+        drawnService.removeOwner("sam", reason = "Policy violation", now = now, today = today)
+
+        assertNull(profiles.getProfile("sam"))
+        val after = drawnRepo.getLottery("sams-surviving-drawn")!!
+        assertFalse(after.removed)
+        assertEquals("sam", after.ownerId)
+        assertTrue(after.creatorRevoked)
+        assertEquals(listOf("alex"), after.ownerIds)
+        assertEquals(listOf("alex-site", "alex-extra"), after.campsiteIds)
+        assertEquals(now - 9_000L, after.drawnAt)
+        assertEquals(EntryStatus.WON, drawnRepo.getEntry("sams-surviving-drawn", "kim")?.status)
+
+        // Sam is denied creator/owner actions while co-owner Alex retains access & broadcast ability
+        assertFalse(after.hasCreatorAccess("sam"))
+        assertFalse(after.isOwnedBy("sam"))
+        assertTrue(after.isOwnedBy("alex"))
+        val notifService = NotificationService(notifications, campsites, profiles, drawnRepo)
+        assertEquals(OwnerBroadcastResult.NotOwner, notifService.sendOwnerBroadcast("sam", after.id, "Blocked"))
+        val alexBroadcast = notifService.sendOwnerBroadcast("alex", after.id, "Campers welcome", now = now)
+        assertTrue(alexBroadcast is OwnerBroadcastResult.Sent)
+
+        // Later co-owner campsite removal recalculating ownerIds must not restore revoked creator Sam
+        assertEquals(
+            RemoveCampsiteFromLotteryResult.Removed,
+            drawnRepo.removeCampsiteFromLottery(after.id, "alex-extra", "alex", now, enforceEditable = false),
+        )
+        val afterCoOwnerRemoval = drawnRepo.getLottery("sams-surviving-drawn")!!
+        assertEquals(listOf("alex"), afterCoOwnerRemoval.ownerIds)
+        assertTrue(afterCoOwnerRemoval.creatorRevoked)
+        assertFalse(afterCoOwnerRemoval.isOwnedBy("sam"))
+    }
+
+    @Test
+    fun deleteProfile_survivingDrawnSharedLottery_revokesCreatorAccess() = runBlocking {
+        val drawnRepo = FakeLotteryRepository(
+            initialLotteries = listOf(survivingDrawnSharedLottery()),
+            initialEntries = listOf(entry("sams-surviving-drawn", "kim", EntryStatus.WON)),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+
+        // self-delete (01.08.01) and admin Remove Profile (03.02.01) both use deleteProfile
+        serviceWith(lotteryRepository = drawnRepo).deleteProfile("sam", now = now, today = today)
+
+        assertNull(profiles.getProfile("sam"))
+        val after = drawnRepo.getLottery("sams-surviving-drawn")!!
+        assertFalse(after.removed)
+        assertEquals("sam", after.ownerId)
+        assertTrue(after.creatorRevoked)
+        assertEquals(listOf("alex"), after.ownerIds)
+        assertFalse(after.hasCreatorAccess("sam"))
+        assertFalse(after.isOwnedBy("sam"))
+        assertEquals(EntryStatus.WON, drawnRepo.getEntry("sams-surviving-drawn", "kim")?.status)
+    }
+
+    @Test
+    fun deleteProfile_afterPartialRemoveOwner_stillRevokesCreatorAccess() = runBlocking {
+        val drawnRepo = FakeLotteryRepository(
+            initialLotteries = listOf(survivingDrawnSharedLottery()),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+        val offlineRepo = object : LotteryRepository by drawnRepo {
+            override suspend fun revokeCreatorAccess(lotteryId: String, creatorId: String) {
+                throw IOException("offline during revoke")
+            }
+        }
+
+        // Remove Owner fails after Sam's campsites are gone, so only Remove Profile is offered
+        try {
+            serviceWith(lotteryRepository = offlineRepo)
+                .removeOwner("sam", reason = "Policy violation", now = now, today = today)
+            fail("expected IOException")
+        } catch (_: IOException) {
+            // expected
+        }
+        assertNotNull(profiles.getProfile("sam"))
+        assertTrue(campsites.getCampsitesByOwner("sam").isEmpty())
+        assertFalse(drawnRepo.getLottery("sams-surviving-drawn")!!.creatorRevoked)
+
+        serviceWith(lotteryRepository = drawnRepo).deleteProfile("sam", now = now, today = today)
+
+        assertNull(profiles.getProfile("sam"))
+        val after = drawnRepo.getLottery("sams-surviving-drawn")!!
+        assertTrue(after.creatorRevoked)
+        assertEquals(listOf("alex"), after.ownerIds)
+        assertFalse(after.isOwnedBy("sam"))
+    }
+
+    // Sam's drawn lottery shared with Alex, which keeps Alex's campsite once Sam's is removed
+    private fun survivingDrawnSharedLottery() = Lottery(
+        id = "sams-surviving-drawn",
+        ownerId = "sam",
+        ownerIds = listOf("sam", "alex"),
+        campsiteIds = listOf("sams-site", "alex-site"),
+        nightsOffered = listOf("2027-06-01"),
+        registrationStart = now - 20_000L,
+        registrationEnd = now - 10_000L,
+        bookingStart = now - 5_000L,
+        bookingEnd = now + 50_000L,
+        drawnAt = now - 9_000L,
+        participantCount = 1,
+        winnerCount = 1,
+    )
 
     @Test
     fun removeOwner_removesProfileAndCampsitesAndNotifiesAffectedEntrantsOnce() = runBlocking {

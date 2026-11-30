@@ -23,11 +23,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.LotteryEntry
@@ -59,6 +63,19 @@ fun WaitingListScreen(
     onSendNotification: () -> Unit,
     controller: WaitingListController = viewModel(factory = WaitingListController.factory(lotteryId)),
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                controller.reload()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         TopBar(title = "Waiting List", onBack = onBack)
 
@@ -92,7 +109,7 @@ fun WaitingListScreen(
             }
         }
 
-        if (!controller.loading && controller.error == null) {
+        if (!controller.loading && controller.error == null && controller.hasAccess) {
             Button(
                 onClick = onSendNotification,
                 shape = ButtonShape,

@@ -185,6 +185,7 @@ class NotificationLogEntryTest {
             NotificationType.OWNER_BROADCAST to "Owner message",
             NotificationType.NEW_MESSAGE to "Message",
             NotificationType.CAMPSITE_REMOVED to "Campsite removed",
+            NotificationType.LOTTERY_INVITE to "Lottery invite",
         )
 
         assertEquals(NotificationType.entries.toSet(), expected.keys)

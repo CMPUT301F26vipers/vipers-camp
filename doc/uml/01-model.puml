@@ -44,6 +44,7 @@ package "domain.model" {
     lng: Double?
     ratingSum: Int
     ratingCount: Int
+    deleting: Boolean
     removed: Boolean
     --
     averageRating(): Double
@@ -76,7 +77,9 @@ package "domain.model" {
   class Lottery {
     id: String
     ownerId: String
+    ownerIds: List<String>
     campsiteIds: List<String>
+    pendingCampsiteIds: List<String>
     nightsOffered: List<String>
     registrationStart: Long
     registrationEnd: Long
@@ -85,11 +88,16 @@ package "domain.model" {
     winnersCount: Int
     waitlistCapacity: Int?
     drawnAt: Long?
+    creatorRevoked: Boolean
     removed: Boolean
     waitingUserIds: List<String>
     entriesVersion: Long
     committedDrawId: String?
     --
+    effectiveOwnerIds: List<String>
+    isOwnedBy(userId: String): Boolean
+    isCreatedBy(userId: String): Boolean
+    hasCreatorAccess(userId: String): Boolean
     status(now: Long): LotteryStatus
     canEntrantJoin(now: Long): Boolean
     canOwnerDraw(now: Long): Boolean
@@ -194,6 +202,9 @@ package "domain.model" {
   class OpenCampsite {
     campsiteId: String
   }
+  class OpenLottery {
+    lotteryId: String
+  }
 
   class DrawManifestChunk {
     drawId: String
@@ -249,6 +260,7 @@ package "domain.model" {
     OWNER_BROADCAST
     NEW_MESSAGE
     CAMPSITE_REMOVED
+    LOTTERY_INVITE
   }
 }
 

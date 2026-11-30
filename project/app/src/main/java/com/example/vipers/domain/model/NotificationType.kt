@@ -29,5 +29,8 @@ enum class NotificationType {
     NEW_MESSAGE,
 
     /** An admin removed a campsite the entrant was involved with. */
-    CAMPSITE_REMOVED
+    CAMPSITE_REMOVED,
+
+    /** An owner invited another owner's campsite to join a shared lottery (US 02.04.08). */
+    LOTTERY_INVITE,
 }

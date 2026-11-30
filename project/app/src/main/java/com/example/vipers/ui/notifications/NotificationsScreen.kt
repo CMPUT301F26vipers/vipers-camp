@@ -65,6 +65,7 @@ fun NotificationsScreen(
     onOpenCampsite: (campsiteId: String) -> Unit,
     onOpenReservation: (reservationId: String) -> Unit,
     onOpenThread: (reservationId: String) -> Unit,
+    onOpenLottery: (lotteryId: String) -> Unit = {},
     controller: NotificationsController = viewModel(factory = NotificationsController.Factory),
 ) {
     val openItem: (Notification) -> Unit = { item ->
@@ -73,6 +74,7 @@ fun NotificationsScreen(
             is NotificationTarget.OpenCampsite -> onOpenCampsite(target.campsiteId)
             is NotificationTarget.OpenReservation -> onOpenReservation(target.reservationId)
             is NotificationTarget.OpenThread -> onOpenThread(target.reservationId)
+            is NotificationTarget.OpenLottery -> onOpenLottery(target.lotteryId)
             null -> {}
         }
     }

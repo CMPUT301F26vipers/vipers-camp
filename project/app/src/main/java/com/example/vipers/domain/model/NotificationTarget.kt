@@ -21,4 +21,7 @@ sealed class NotificationTarget {
 
     /** The details of the campsite [campsiteId] (T-13). */
     data class OpenCampsite(val campsiteId: String) : NotificationTarget()
+
+    /** The details of the lottery [lotteryId] (e.g. a cross-owner lottery invite, US 02.04.08). */
+    data class OpenLottery(val lotteryId: String) : NotificationTarget()
 }

@@ -84,6 +84,15 @@ class NotificationTest {
     }
 
     @Test
+    fun target_lotteryInvite_opensTheLottery() {
+        assertEquals(
+            NotificationTarget.OpenLottery("may"),
+            withAllIds(NotificationType.LOTTERY_INVITE).target,
+        )
+        assertNull(withAllIds(NotificationType.LOTTERY_INVITE).copy(lotteryId = null).target)
+    }
+
+    @Test
     fun target_wonWithNoLotteryId_isNull() {
         val win = withAllIds(NotificationType.WON).copy(lotteryId = null)
         assertNull(win.target)
@@ -100,6 +109,7 @@ class NotificationTest {
             NotificationType.OWNER_BROADCAST to "Owner message",
             NotificationType.NEW_MESSAGE to "Message",
             NotificationType.CAMPSITE_REMOVED to "Campsite removed",
+            NotificationType.LOTTERY_INVITE to "Lottery invite",
         )
         // every type is covered, so a new type fails here until it gets a label
         assertEquals(NotificationType.entries.toSet(), expected.keys)

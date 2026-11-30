@@ -9,7 +9,9 @@ package com.example.vipers.data.firestore
 
 import com.example.vipers.domain.model.Lottery
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LotteryMappingTest {
@@ -46,6 +48,7 @@ class LotteryMappingTest {
         assertEquals(3, map["winnersCount"])
         assertEquals(25, map["waitlistCapacity"])
         assertNull(map["drawnAt"])
+        assertEquals(false, map["creatorRevoked"])
         assertEquals(false, map["removed"])
         assertEquals(0L, map["entriesVersion"])
         assertNull(map["committedDrawId"])
@@ -83,5 +86,46 @@ class LotteryMappingTest {
             fields.keys
         )
         assertEquals(listOf("camp-1", "camp-2"), fields["campsiteIds"])
+    }
+
+    @Test
+    fun toMap_includesOwnerIdsFallbackAndPendingCampsiteIds() {
+        val map = lottery.toMap()
+        assertEquals(listOf("owner-100"), map["ownerIds"])
+        assertEquals(emptyList<String>(), map["pendingCampsiteIds"])
+
+        val multiOwner = lottery.copy(
+            ownerIds = listOf("owner-100", "owner-200"),
+            pendingCampsiteIds = listOf("camp-3"),
+        )
+        val multiMap = multiOwner.toMap()
+        assertEquals(listOf("owner-100", "owner-200"), multiMap["ownerIds"])
+        assertEquals(listOf("camp-3"), multiMap["pendingCampsiteIds"])
+    }
+
+    @Test
+    fun toMap_andNormalizeOwnerIds_excludeRevokedCreatorWhileKeepingOwnerIdHistorical() {
+        val revoked = lottery.copy(
+            ownerId = "owner-100",
+            ownerIds = listOf("owner-100", "owner-200"),
+            creatorRevoked = true,
+        )
+        val map = revoked.toMap()
+        assertEquals("owner-100", map["ownerId"])
+        assertEquals(true, map["creatorRevoked"])
+        assertEquals(listOf("owner-200"), map["ownerIds"])
+        assertTrue(revoked.isCreatedBy("owner-100"))
+        assertFalse(revoked.hasCreatorAccess("owner-100"))
+        assertFalse(revoked.isOwnedBy("owner-100"))
+        assertTrue(revoked.isOwnedBy("owner-200"))
+
+        assertEquals(
+            listOf("owner-100", "owner-200"),
+            normalizeLotteryOwnerIds("owner-100", listOf("owner-200"), creatorRevoked = false),
+        )
+        assertEquals(
+            listOf("owner-200"),
+            normalizeLotteryOwnerIds("owner-100", listOf("owner-100", "owner-200"), creatorRevoked = true),
+        )
     }
 }
