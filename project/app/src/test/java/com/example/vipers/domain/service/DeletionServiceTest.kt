@@ -458,4 +458,42 @@ class DeletionServiceTest {
         assertEquals(listOf("alex-site"), sharedLotRepo.getLottery("shared-lottery")!!.campsiteIds)
         assertEquals(listOf("alex"), sharedLotRepo.getLottery("shared-lottery")!!.ownerIds)
     }
+
+    @Test
+    fun removeCampsite_creatorCampsiteWithRemainingCoOwnerCampsite_updatesMembershipAndPreservesLottery() = runBlocking {
+        val shared = Lottery(
+            id = "creator-shared-lot",
+            ownerId = "alex",
+            ownerIds = listOf("alex", "sam"),
+            campsiteIds = listOf("alex-site", "sams-site"),
+            waitingUserIds = listOf("kim"),
+            drawnAt = now - 5_000L,
+            participantCount = 3,
+            winnerCount = 1,
+        )
+        val sharedRepo = FakeLotteryRepository(
+            initialLotteries = listOf(shared),
+            initialEntries = listOf(
+                entry("creator-shared-lot", "kim", EntryStatus.WAITING),
+                entry("creator-shared-lot", "lee", EntryStatus.WON),
+            ),
+            campsiteRepository = campsites,
+            notificationRepository = notifications,
+        )
+
+        serviceWith(lotteryRepository = sharedRepo).removeCampsite(campsites.getCampsite("alex-site")!!, now, today)
+
+        assertTrue(campsites.getCampsite("alex-site")!!.removed)
+        val surviving = sharedRepo.getLottery("creator-shared-lot")!!
+        assertFalse(surviving.removed)
+        assertEquals("alex", surviving.ownerId)
+        assertEquals(listOf("alex", "sam"), surviving.ownerIds)
+        assertEquals(listOf("sams-site"), surviving.campsiteIds)
+        assertEquals(listOf("kim"), surviving.waitingUserIds)
+        assertEquals(now - 5_000L, surviving.drawnAt)
+        assertEquals(3, surviving.participantCount)
+        assertEquals(1, surviving.winnerCount)
+        assertEquals(EntryStatus.WAITING, sharedRepo.getEntry("creator-shared-lot", "kim")?.status)
+        assertEquals(EntryStatus.WON, sharedRepo.getEntry("creator-shared-lot", "lee")?.status)
+    }
 }

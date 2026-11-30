@@ -13,7 +13,9 @@ import android.content.Intent
 import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -22,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -256,11 +259,33 @@ class CrossOwnerLotteryTest {
         waitForTag("button_accept_invite_${siteB.id}")
         composeRule.onNodeWithTag("button_accept_invite_${siteB.id}").performClick()
 
-        waitForText("View Waiting List")
+        composeRule.waitUntil(10_000) {
+            val current = runBlocking { lotteries.getLottery(created.id) }
+            val accepted = current != null &&
+                siteB.id in current.campsiteIds &&
+                ownerB in current.ownerIds &&
+                siteB.id !in current.pendingCampsiteIds
+            val failed = composeRule.onAllNodes(hasTestTag("invite_error"))
+                .fetchSemanticsNodes().isNotEmpty()
+            accepted || failed
+        }
+        val errorNodes = composeRule.onAllNodes(hasTestTag("invite_error")).fetchSemanticsNodes()
+        if (errorNodes.isNotEmpty()) {
+            val message = errorNodes.first().config
+                .getOrElse(SemanticsProperties.Text) { emptyList() }
+                .joinToString("") { it.text }
+            throw AssertionError("Accept Invite failed with UI error: $message")
+        }
+
+        waitForTag("invite_message")
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("View Waiting List"))
         composeRule.onNodeWithText("View Waiting List").assertIsDisplayed()
-        composeRule.onNodeWithTag("button_remove_campsite_${siteB.id}").assertIsDisplayed()
         composeRule.onNodeWithText("Edit Lottery").assertDoesNotExist()
         composeRule.onNodeWithTag("button_draw_now").assertDoesNotExist()
+
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasTestTag("button_remove_campsite_${siteB.id}"))
+        composeRule.onNodeWithTag("button_remove_campsite_${siteB.id}").assertIsDisplayed()
 
         val acceptedLottery = runBlocking { lotteries.getLottery(created.id) }!!
         assertEquals(listOf(siteA.id, siteB.id), acceptedLottery.campsiteIds)

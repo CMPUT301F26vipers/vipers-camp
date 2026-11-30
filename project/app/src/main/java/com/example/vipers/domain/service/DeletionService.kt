@@ -101,7 +101,7 @@ class DeletionService(
         for (lottery in lotteryRepository.getLotteriesForCampsite(campsite.id)) {
             if (hasNoOtherCampsite(lottery, campsite.id)) {
                 removeLottery(lottery)
-            } else if (lottery.ownerId != campsite.ownerId) {
+            } else {
                 val cleanup = lotteryRepository.removeCampsiteFromLottery(
                     lotteryId = lottery.id,
                     campsiteId = campsite.id,
