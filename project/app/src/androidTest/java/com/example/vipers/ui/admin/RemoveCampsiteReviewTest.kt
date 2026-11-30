@@ -114,7 +114,7 @@ class RemoveCampsiteReviewTest {
     fun ac1_and_ac2_adminSeesReviewWithRemoveButton_andConfirmsRemoval() {
         val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
         val ratingRepo = FakeRatingRepository(
-            campsiteRepo = campsiteRepo,
+            campsiteRepository = campsiteRepo,
             initial = listOf(spamRating, validRating),
         )
         val profileRepo = FakeProfileRepository(profiles)
@@ -184,7 +184,7 @@ class RemoveCampsiteReviewTest {
     fun ac1_adminCancelsRemoval_reviewRemains() {
         val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
         val ratingRepo = FakeRatingRepository(
-            campsiteRepo = campsiteRepo,
+            campsiteRepository = campsiteRepo,
             initial = listOf(spamRating),
         )
         val profileRepo = FakeProfileRepository(profiles)
@@ -238,7 +238,7 @@ class RemoveCampsiteReviewTest {
     fun ac3_nonAdminDoesNotSeeRemoveAction() {
         val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
         val ratingRepo = FakeRatingRepository(
-            campsiteRepo = campsiteRepo,
+            campsiteRepository = campsiteRepo,
             initial = listOf(spamRating),
         )
         val profileRepo = FakeProfileRepository(profiles)
