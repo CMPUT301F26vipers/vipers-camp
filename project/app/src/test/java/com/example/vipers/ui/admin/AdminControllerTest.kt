@@ -1,6 +1,6 @@
 /*
  * AdminControllerTest.kt
- * Unit tests for AdminController (US 03.01.01, US 03.02.01, US 03.04.01, US 03.05.01, US 03.06.01,
+ * Unit tests for AdminController (US 03.01.01, US 03.02.01, US 03.03.01, US 03.04.01, US 03.05.01, US 03.06.01,
  * US 03.08.01, US 03.12.01).
  * Known issues: none.
  */
@@ -1741,6 +1741,211 @@ class AdminControllerTest {
         assertTrue(campsiteRepo.getCampsite("c1")?.removed == true)
         // Campsite removed from controller list
         assertTrue(viewModel.campsites.isEmpty())
+    }
+
+    @Test
+    fun fetchRemoveImage_successfulRemoval_updatesImagesListAndOwnerNames() = runBlocking {
+        val campsite = Campsite(id = "c1", ownerId = "o1", name = "Mountain View", imageId = "img-1")
+        val img1 = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "o1", ImageAsset.OWNER_CAMPSITE, "c1", "Mountain View", 1000L,
+        ).copy(id = "img-1")
+        val img2 = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "o2", ImageAsset.OWNER_PROFILE, "u2", "Bob", 2000L,
+        ).copy(id = "img-2")
+
+        val imageRepo = FakeImageRepository(listOf(img1, img2))
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsite), imageRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = imageRepo)
+
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = FakeProfileRepository(listOf(UserProfile(id = "u2", name = "Bob", imageId = "img-2"))),
+            imageRepository = imageRepo,
+            deletionService = deletionService,
+        )
+        viewModel.fetchImages()
+        assertEquals(listOf("img-2", "img-1"), viewModel.images.map { it.id })
+
+        viewModel.fetchRemoveImage(img1)
+
+        assertFalse(viewModel.isRemovingImage)
+        assertTrue(viewModel.removeImageSuccess)
+        assertFalse(viewModel.removeImageFailed)
+        assertNull(viewModel.removeImageError)
+        assertNull(imageRepo.getImage("img-1"))
+        assertNull(campsiteRepo.getCampsite("c1")?.imageId)
+        assertEquals(listOf("img-2"), viewModel.images.map { it.id })
+        assertEquals("Photo", viewModel.getImageOwnerName("img-1"))
+    }
+
+    @Test
+    fun fetchRemoveImage_missingOrBlankId_setsErrorWithoutCallingService() = runBlocking {
+        val imageRepo = FakeImageRepository()
+        val campsiteRepo = FakeCampsiteRepository(images = imageRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = imageRepo)
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = FakeProfileRepository(),
+            imageRepository = imageRepo,
+            deletionService = deletionService,
+        )
+
+        viewModel.fetchRemoveImage(ImageAsset(id = ""))
+        assertFalse(viewModel.removeImageSuccess)
+        assertTrue(viewModel.removeImageFailed)
+        assertEquals("Unable to remove image.", viewModel.removeImageError)
+
+        viewModel.fetchRemoveImage(ImageAsset(id = "non-existent"))
+        assertFalse(viewModel.removeImageSuccess)
+        assertTrue(viewModel.removeImageFailed)
+        assertEquals("Unable to remove image.", viewModel.removeImageError)
+        assertTrue(imageRepo.deletedIds.isEmpty())
+    }
+
+    @Test
+    fun fetchRemoveImage_whenRemovalFails_exposesErrorAndPermitsRetry() = runBlocking {
+        val img = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "o1", ImageAsset.OWNER_CAMPSITE, "c1", "Camp", 1000L,
+        ).copy(id = "img-1")
+        val baseRepo = FakeImageRepository(listOf(img))
+        var shouldFail = true
+        val failingRepo = object : ImageRepository by baseRepo {
+            override suspend fun deleteImage(id: String) {
+                if (shouldFail) throw IllegalStateException("Firestore error")
+                baseRepo.deleteImage(id)
+            }
+        }
+        val campsiteRepo = FakeCampsiteRepository(images = failingRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = failingRepo)
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = FakeProfileRepository(),
+            imageRepository = failingRepo,
+            deletionService = deletionService,
+        )
+        viewModel.fetchImages()
+
+        viewModel.fetchRemoveImage(img)
+
+        assertFalse(viewModel.isRemovingImage)
+        assertFalse(viewModel.removeImageSuccess)
+        assertTrue(viewModel.removeImageFailed)
+        assertEquals("Unable to remove image.", viewModel.removeImageError)
+        assertEquals(1, viewModel.images.size)
+
+        shouldFail = false
+        viewModel.fetchRemoveImage(img)
+
+        assertFalse(viewModel.isRemovingImage)
+        assertTrue(viewModel.removeImageSuccess)
+        assertFalse(viewModel.removeImageFailed)
+        assertNull(viewModel.removeImageError)
+        assertTrue(viewModel.images.isEmpty())
+    }
+
+    @Test
+    fun fetchRemoveImage_duplicateRemovalRequestsArePrevented() = runTest {
+        val img = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "o1", ImageAsset.OWNER_CAMPSITE, "c1", "Camp", 1000L,
+        ).copy(id = "img-1")
+        val baseRepo = FakeImageRepository(listOf(img))
+        val gate = CompletableDeferred<Unit>()
+        var deleteCalls = 0
+        val slowRepo = object : ImageRepository by baseRepo {
+            override suspend fun deleteImage(id: String) {
+                deleteCalls++
+                gate.await()
+                baseRepo.deleteImage(id)
+            }
+        }
+        val campsiteRepo = FakeCampsiteRepository(images = slowRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = slowRepo)
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = FakeProfileRepository(),
+            imageRepository = slowRepo,
+            deletionService = deletionService,
+        )
+        viewModel.fetchImages()
+
+        val job1 = launch(Dispatchers.Unconfined) { viewModel.fetchRemoveImage(img) }
+        assertTrue(viewModel.isRemovingImage)
+
+        val job2 = launch(Dispatchers.Unconfined) { viewModel.fetchRemoveImage(img) }
+        job2.join()
+
+        gate.complete(Unit)
+        job1.join()
+
+        assertEquals(1, deleteCalls)
+        assertFalse(viewModel.isRemovingImage)
+        assertTrue(viewModel.removeImageSuccess)
+        assertTrue(viewModel.images.isEmpty())
+    }
+
+    @Test
+    fun fetchRemoveImage_whenRefreshFailsAfterDeletion_keepsImageRemovedAndSuccessTrue() = runBlocking {
+        val img1 = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "o1", ImageAsset.OWNER_CAMPSITE, "c1", "Camp 1", 1000L,
+        ).copy(id = "img-1")
+        val img2 = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "o2", ImageAsset.OWNER_CAMPSITE, "c2", "Camp 2", 2000L,
+        ).copy(id = "img-2")
+        val baseRepo = FakeImageRepository(listOf(img1, img2))
+        var failGetAll = false
+        val flakyRefreshRepo = object : ImageRepository by baseRepo {
+            override suspend fun getAllImages(): List<ImageAsset> {
+                if (failGetAll) throw IllegalStateException("Refresh network error")
+                return baseRepo.getAllImages()
+            }
+        }
+        val campsiteRepo = FakeCampsiteRepository(images = flakyRefreshRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = flakyRefreshRepo)
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = FakeProfileRepository(),
+            imageRepository = flakyRefreshRepo,
+            deletionService = deletionService,
+        )
+        viewModel.fetchImages()
+        assertEquals(listOf("img-2", "img-1"), viewModel.images.map { it.id })
+
+        failGetAll = true
+        viewModel.fetchRemoveImage(img1)
+
+        assertTrue(viewModel.removeImageSuccess)
+        assertFalse(viewModel.removeImageFailed)
+        assertNull(viewModel.removeImageError)
+        assertEquals(listOf("img-2"), viewModel.images.map { it.id })
+    }
+
+    @Test
+    fun fetchRemoveImage_doesNotAffectImageLoadingOrCampsiteRemovalState() = runBlocking {
+        val img = ImageAsset.fromJpeg(
+            FakePhotoReader.SAMPLE_JPEG, "o1", ImageAsset.OWNER_CAMPSITE, "c1", "Camp", 1000L,
+        ).copy(id = "img-1")
+        val imageRepo = FakeImageRepository(listOf(img))
+        val campsiteRepo = FakeCampsiteRepository(images = imageRepo)
+        val deletionService = createDeletionService(campsiteRepo = campsiteRepo, imageRepo = imageRepo)
+        val viewModel = AdminController(
+            campsiteRepository = campsiteRepo,
+            profileRepository = FakeProfileRepository(),
+            imageRepository = imageRepo,
+            deletionService = deletionService,
+        )
+
+        viewModel.fetchRemoveCampsite(Campsite(id = "missing", name = "Missing"))
+        assertTrue(viewModel.removeFailed)
+
+        viewModel.fetchRemoveImage(img)
+        assertTrue(viewModel.removeImageSuccess)
+        assertFalse(viewModel.isImagesLoading)
+        assertFalse(viewModel.imagesLoadFailed)
+        assertTrue(viewModel.removeFailed)
+
+        viewModel.clearImageRemovalState()
+        assertFalse(viewModel.removeImageSuccess)
+        assertTrue(viewModel.removeFailed)
     }
 
     @Test
