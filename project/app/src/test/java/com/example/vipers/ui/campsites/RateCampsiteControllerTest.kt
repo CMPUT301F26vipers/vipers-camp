@@ -1,8 +1,8 @@
 /*
  * RateCampsiteControllerTest.kt
- * Unit tests for RateCampsiteController (US 01.13.01, mockup E09).
- * Tests eligibility (completed stay required), loading previous ratings, star selection,
- * rating submission, and error handling.
+ * Unit tests for RateCampsiteController (US 01.13.01, US 01.13.02, mockup E09).
+ * Tests eligibility (completed stay required), loading previous ratings and reviews,
+ * star selection, review validation, review submission, and error handling.
  * Known issues: none.
  */
 package com.example.vipers.ui.campsites
@@ -267,6 +267,8 @@ class RateCampsiteControllerTest {
                 campsiteId: String,
                 userId: String,
                 stars: Int,
+                reviewText: String?,
+                now: Long,
             ): Rating {
                 throw RuntimeException("Network error")
             }
@@ -312,5 +314,134 @@ class RateCampsiteControllerTest {
             "Couldn't load rating. Check your connection and try again.",
             controller.loadError,
         )
+    }
+
+    @Test
+    fun fetchData_loadsExistingReviewText() = runBlocking {
+        val existing = Rating(
+            id = "${campsiteId}_$userId",
+            campsiteId = campsiteId,
+            userId = userId,
+            stars = 4,
+            reviewText = "Great trees and spacious site.",
+            createdAt = 1_000_000L,
+        )
+        val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+        val ratingRepo = FakeRatingRepository(campsiteRepo, initial = listOf(existing))
+        val reservationRepo = FakeReservationRepository(listOf(completedReservation))
+
+        val controller = RateCampsiteController(
+            ratingRepository = ratingRepo,
+            reservationRepository = reservationRepo,
+            userId = userId,
+            campsiteId = campsiteId,
+        )
+        controller.fetchData(today)
+
+        assertEquals("Great trees and spacious site.", controller.reviewText)
+        assertEquals(4, controller.selectedStars)
+    }
+
+    @Test
+    fun updateReviewText_updatesControllerReviewTextState() = runBlocking {
+        val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+        val ratingRepo = FakeRatingRepository(campsiteRepo)
+        val reservationRepo = FakeReservationRepository(listOf(completedReservation))
+
+        val controller = RateCampsiteController(
+            ratingRepository = ratingRepo,
+            reservationRepository = reservationRepo,
+            userId = userId,
+            campsiteId = campsiteId,
+        )
+        controller.fetchData(today)
+
+        controller.updateReviewText("Lovely campfire area!")
+        assertEquals("Lovely campfire area!", controller.reviewText)
+    }
+
+    @Test
+    fun saveRating_withReviewText_persistsReview() = runBlocking {
+        val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+        val ratingRepo = FakeRatingRepository(campsiteRepo)
+        val reservationRepo = FakeReservationRepository(listOf(completedReservation))
+
+        val controller = RateCampsiteController(
+            ratingRepository = ratingRepo,
+            reservationRepository = reservationRepo,
+            userId = userId,
+            campsiteId = campsiteId,
+        )
+        controller.fetchData(today)
+
+        controller.selectStars(5)
+        controller.updateReviewText("Spotless bathrooms and very quiet at night.")
+        val success = controller.saveRating(now = 2_000_000L)
+
+        assertTrue(success)
+        assertTrue(controller.isSubmitted)
+        assertEquals(5, controller.existingRating?.stars)
+        assertEquals(
+            "Spotless bathrooms and very quiet at night.",
+            controller.existingRating?.reviewText,
+        )
+        assertEquals(2_000_000L, controller.existingRating?.createdAt)
+    }
+
+    @Test
+    fun postReview_emptyOrBlankReview_failsWithValidationError() = runBlocking {
+        val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+        val ratingRepo = FakeRatingRepository(campsiteRepo)
+        val reservationRepo = FakeReservationRepository(listOf(completedReservation))
+
+        val controller = RateCampsiteController(
+            ratingRepository = ratingRepo,
+            reservationRepository = reservationRepo,
+            userId = userId,
+            campsiteId = campsiteId,
+        )
+        controller.fetchData(today)
+
+        // Empty string
+        val emptyResult = controller.postReview("")
+        assertFalse(emptyResult)
+        assertEquals("Review cannot be empty.", controller.saveError)
+
+        // Whitespace only
+        val blankResult = controller.postReview("   \n\t  ")
+        assertFalse(blankResult)
+        assertEquals("Review cannot be empty.", controller.saveError)
+    }
+
+    @Test
+    fun postReview_validReview_savesReviewAndReplacesPrevious() = runBlocking {
+        val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+        val ratingRepo = FakeRatingRepository(campsiteRepo)
+        val reservationRepo = FakeReservationRepository(listOf(completedReservation))
+
+        val controller = RateCampsiteController(
+            ratingRepository = ratingRepo,
+            reservationRepository = reservationRepo,
+            userId = userId,
+            campsiteId = campsiteId,
+        )
+        controller.fetchData(today)
+
+        controller.selectStars(4)
+        val firstSave = controller.postReview("First stay was good.", now = 1000L)
+        assertTrue(firstSave)
+        assertEquals("First stay was good.", controller.existingRating?.reviewText)
+
+        // Post again replaces the old review
+        controller.selectStars(5)
+        val secondSave = controller.postReview("Returned and it was amazing!", now = 2000L)
+        assertTrue(secondSave)
+        assertEquals("Returned and it was amazing!", controller.existingRating?.reviewText)
+        assertEquals(5, controller.existingRating?.stars)
+        assertEquals(2000L, controller.existingRating?.createdAt)
+
+        val allRatings = ratingRepo.getRatingsForCampsite(campsiteId)
+        assertEquals(1, allRatings.size)
+        assertEquals("Returned and it was amazing!", allRatings[0].reviewText)
     }
 }

@@ -1,8 +1,8 @@
 /*
  * RateCampsiteController.kt
- * Controller (a ViewModel) for rating a campsite (US 01.13.01, mockup E09).
- * Checks if the entrant has a completed stay at the campsite, manages the selected star rating,
- * and submits or replaces the rating.
+ * Controller (a ViewModel) for rating a campsite and posting a review (US 01.13.01, US 01.13.02).
+ * Checks if the entrant has a completed stay at the campsite, manages the selected star rating
+ * and review text, and submits or replaces the rating and review.
  * Known issues: none.
  */
 package com.example.vipers.ui.campsites
@@ -25,9 +25,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
- * Manages the entrant's rating for [campsiteId] (US 01.13.01).
+ * Manages the entrant's rating and review for [campsiteId] (US 01.13.01, US 01.13.02).
  *
- * @param ratingRepository Where ratings are saved and loaded.
+ * @param ratingRepository Where ratings and reviews are saved and loaded.
  * @param reservationRepository Where reservations are checked for completed stays.
  * @param userId Device ID of the entrant.
  * @param campsiteId The campsite being rated.
@@ -49,6 +49,10 @@ class RateCampsiteController(
 
     /** The selected stars (1 to 5), defaults to 5 or the existing rating's stars. */
     var selectedStars by mutableIntStateOf(5)
+        private set
+
+    /** The written review text entered by the entrant (US 01.13.02). */
+    var reviewText by mutableStateOf("")
         private set
 
     /** True while checking eligibility and loading existing rating. */
@@ -78,7 +82,7 @@ class RateCampsiteController(
 
     /**
      * Checks if the entrant has at least one completed stay at [campsiteId] on [today]
-     * using [Reservation.canRateCampsite], and fetches any existing rating.
+     * using [Reservation.canRateCampsite], and fetches any existing rating and review.
      */
     suspend fun fetchData(today: LocalDate = LocalDate.now()) {
         loading = true
@@ -91,6 +95,7 @@ class RateCampsiteController(
             existingRating = rating
             if (rating != null) {
                 selectedStars = rating.stars
+                reviewText = rating.reviewText.orEmpty()
             }
         } catch (e: CancellationException) {
             throw e
@@ -108,7 +113,12 @@ class RateCampsiteController(
         }
     }
 
-    /** Submits the selected rating in the background. */
+    /** Updates the review text entered by the entrant (US 01.13.02). */
+    fun updateReviewText(text: String) {
+        reviewText = text
+    }
+
+    /** Submits the selected rating and review in the background. */
     fun submitRating(onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
             if (saveRating()) {
@@ -118,10 +128,10 @@ class RateCampsiteController(
     }
 
     /**
-     * Saves or updates the rating with [selectedStars].
+     * Saves or updates the rating with [selectedStars] and [reviewText].
      * Returns true if successful, false otherwise.
      */
-    suspend fun saveRating(): Boolean {
+    suspend fun saveRating(now: Long = System.currentTimeMillis()): Boolean {
         if (!canRate) {
             saveError = "Only entrants with a completed stay can rate."
             return false
@@ -129,7 +139,14 @@ class RateCampsiteController(
         submitting = true
         saveError = null
         return try {
-            val saved = ratingRepository.rateCampsite(campsiteId, userId, selectedStars)
+            val cleanReview = reviewText.trim().ifEmpty { null }
+            val saved = ratingRepository.rateCampsite(
+                campsiteId = campsiteId,
+                userId = userId,
+                stars = selectedStars,
+                reviewText = cleanReview,
+                now = now,
+            )
             existingRating = saved
             isSubmitted = true
             true
@@ -141,6 +158,19 @@ class RateCampsiteController(
         } finally {
             submitting = false
         }
+    }
+
+    /**
+     * Posts a written review for the campsite (US 01.13.02).
+     * Validates that the review is not empty using [Rating.isValidReview].
+     */
+    suspend fun postReview(text: String, now: Long = System.currentTimeMillis()): Boolean {
+        if (!Rating.isValidReview(text)) {
+            saveError = "Review cannot be empty."
+            return false
+        }
+        reviewText = text.trim()
+        return saveRating(now)
     }
 
     companion object {

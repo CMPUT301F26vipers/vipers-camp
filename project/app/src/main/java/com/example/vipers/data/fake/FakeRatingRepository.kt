@@ -1,7 +1,7 @@
 /*
  * FakeRatingRepository.kt
- * An in-memory RatingRepository for unit and intent tests (Repository pattern, US 01.13.01).
- * Updates FakeCampsiteRepository's rating totals when ratings are added or replaced.
+ * An in-memory RatingRepository for unit and intent tests (Repository pattern, US 01.13.01,
+ * US 01.13.02). Updates FakeCampsiteRepository's rating totals when ratings are added or replaced.
  * Known issues: none.
  */
 package com.example.vipers.data.fake
@@ -20,7 +20,13 @@ class FakeRatingRepository(
     override suspend fun getRating(campsiteId: String, userId: String): Rating? =
         ratings[Rating.docId(campsiteId, userId)]
 
-    override suspend fun rateCampsite(campsiteId: String, userId: String, stars: Int): Rating {
+    override suspend fun rateCampsite(
+        campsiteId: String,
+        userId: String,
+        stars: Int,
+        reviewText: String?,
+        now: Long,
+    ): Rating {
         require(stars in 1..5) { "Stars must be between 1 and 5" }
         val id = Rating.docId(campsiteId, userId)
         val existing = ratings[id]
@@ -28,11 +34,15 @@ class FakeRatingRepository(
         val diffSum = stars - oldStars
         val diffCount = if (existing == null) 1 else 0
 
+        val cleanReview = reviewText?.trim()?.ifEmpty { null }
         val rating = Rating(
             id = id,
             campsiteId = campsiteId,
             userId = userId,
             stars = stars,
+            reviewText = cleanReview,
+            createdAt = now,
+            removed = false,
         )
         ratings[id] = rating
 
