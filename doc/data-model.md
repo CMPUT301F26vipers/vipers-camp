@@ -186,6 +186,11 @@ Active ones sorted by check-in, soonest first: the entrant's come from
 `getReservationsForUser(userId)` and the owner's from `getReservationsForOwner(ownerId)`. A
 reservation whose dates can't be read is left out of both lists instead of breaking them.
 
+The owner's Cancelled tab (US 02.07.03) uses the same `getReservationsForOwner(ownerId)` load and
+keeps the ones where `isCancelledOrRejected` is true, whatever their dates, with the most recent
+`statusChangedAt` first (ties by `reservationNumber`). Each row is marked "cancelled <Mon d>" or
+"rejected <Mon d>" (`statusChangeLabel(zone, locale)`), the day of `statusChangedAt` on the phone.
+
 **Cancelling and rejecting** (US 01.07.01, 02.08.01) both use
 `changeStatus(id, status, reason, now)`, so there is one transaction for both. It only changes a
 `CONFIRMED` reservation (otherwise it returns `false` and writes nothing), and in the same
@@ -292,6 +297,21 @@ isn't the lottery's `ownerId`), which save nothing. A failed save (e.g. offline)
 Notification screen keeps its `batchId` until a send works, so sending again writes the same IDs and
 nobody gets a second copy.
 
+The owner's Sent Notifications list (US 02.10.02, opened from My Campsites) reads them back with
+`getOwnerBroadcasts(senderId)`. It returns only the `OWNER_BROADCAST` notifications that sender
+saved, one per recipient. Firestore is asked for `senderId` and `type` with two equality filters,
+so no composite index is needed, and they are sorted newest first on the device.
+`SentNotification.fromNotifications` groups them into one row per send by `batchId` (a notification
+without one is a row of its own). Its recipient count is the number of different recipients saved,
+so entrants who opted out (and were never sent it) aren't counted, and its time is the send's
+`createdAt`. `SentNotification` is computed, never stored, and doesn't check the type or sender, so
+the admin log (03.08.01) can group the same way. `NotificationService.sentNotifications(ownerId)`
+adds the labels the screen shows: the campsite's name when `campsiteId` is set, otherwise the names
+of all the lottery's campsites in order, joined with ", "; and the lottery's `nightsDescription`,
+or its first offered night when it has none. A campsite or lottery that is missing, removed or
+can't be read shows as "Removed campsite" or "Removed lottery" instead of hiding the row, and each
+one is loaded once however many sends share it.
+
 Users who turned notifications off on Settings (`notificationsEnabled = false`) get none
 (US 01.10.01). Before saving a notification for some users, call
 `NotificationService.optedIn(userIds)`: it returns the ones who still want notifications. A user
@@ -306,6 +326,10 @@ that user's notifications, newest first, straight away and on every change, unti
 `onInboxError()` instead, and nothing more arrives. Firestore filters only by `recipientId` and sorts by `createdAt` on
 the device, so no composite index is needed. `Subscription` keeps Firestore's
 `ListenerRegistration` out of `domain/`.
+
+The admin Notification Log (US 03.08.01) loads every notification once with `getAllNotifications()`:
+every recipient's and sender's, newest first. Firestore reads the whole collection and sorts by
+`createdAt` on the device, so no index is needed. It isn't a live listener.
 
 Phone notifications (T-14) use two methods. `listUnshownOnDevice(recipientId)` returns that user's
 notifications whose `shownOnDevice` is `false`, oldest first by `createdAt`. Firestore is only asked
