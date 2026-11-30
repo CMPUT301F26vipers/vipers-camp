@@ -167,4 +167,34 @@ class FakeRatingRepositoryTest {
 
         assertNull(rating.reviewText)
     }
+
+    @Test
+    fun removeReview_marksRatingAsRemovedWithoutAffectingStarsOrStats() = runBlocking {
+        val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
+        val repo = FakeRatingRepository(campsiteRepo)
+
+        repo.rateCampsite("campsite-1", "user-1", 4, reviewText = "Violating text")
+        val success = repo.removeReview("campsite-1", "user-1")
+
+        org.junit.Assert.assertTrue(success)
+        val rating = repo.getRating("campsite-1", "user-1")
+        assertEquals(true, rating?.removed)
+        assertEquals(false, rating?.hasVisibleReview)
+        assertEquals(4, rating?.stars)
+
+        // Campsite rating totals remain untouched
+        val campsite = campsiteRepo.getCampsite("campsite-1")!!
+        assertEquals(4, campsite.ratingSum)
+        assertEquals(1, campsite.ratingCount)
+    }
+
+    @Test
+    fun removeReview_returnsFalseWhenRatingDoesNotExistOrAlreadyRemoved() = runBlocking {
+        val repo = FakeRatingRepository()
+        org.junit.Assert.assertFalse(repo.removeReview("nonexistent", "user-1"))
+
+        repo.rateCampsite("campsite-1", "user-1", 5, reviewText = "Spam review")
+        org.junit.Assert.assertTrue(repo.removeReview("campsite-1", "user-1"))
+        org.junit.Assert.assertFalse(repo.removeReview("campsite-1", "user-1"))
+    }
 }

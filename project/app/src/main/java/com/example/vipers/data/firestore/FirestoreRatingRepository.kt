@@ -77,6 +77,19 @@ class FirestoreRatingRepository(
             .await()
             .documents
             .map { it.toRating() }
+
+    override suspend fun removeReview(campsiteId: String, userId: String): Boolean {
+        val docId = Rating.docId(campsiteId, userId)
+        val docRef = ratings.document(docId)
+        return try {
+            val snap = docRef.get().await()
+            if (!snap.exists()) return false
+            docRef.update("removed", true).await()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
 }
 
 /** Turns a Firestore document into a [Rating]. */

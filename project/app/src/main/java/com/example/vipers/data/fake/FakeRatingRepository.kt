@@ -62,4 +62,12 @@ class FakeRatingRepository(
 
     override suspend fun getRatingsForCampsite(campsiteId: String): List<Rating> =
         ratings.values.filter { it.campsiteId == campsiteId }
+
+    override suspend fun removeReview(campsiteId: String, userId: String): Boolean {
+        val id = Rating.docId(campsiteId, userId)
+        val existing = ratings[id] ?: return false
+        if (existing.removed) return false
+        ratings[id] = existing.copy(removed = true)
+        return true
+    }
 }
