@@ -169,7 +169,7 @@ package "controllers (ViewModels)" {
     calendar: AvailabilityCalendar?
     month: YearMonth
     pickingRange: Boolean
-    suspend fetchData(today: LocalDate)
+    suspend watchAvailability(today: LocalDate)
     onNightTap(night: String, today: LocalDate)
     startRange(open: Boolean)
     suspend saveCalendar()

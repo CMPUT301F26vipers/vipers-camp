@@ -50,6 +50,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.vipers.R
 import com.example.vipers.domain.model.AvailabilityCalendar
@@ -82,7 +85,12 @@ fun AvailabilityScreen(
     controller: AvailabilityController =
         viewModel(factory = AvailabilityController.factory(campsiteId)),
 ) {
-    LaunchedEffect(Unit) { controller.loadData() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, controller) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            controller.watchAvailability()
+        }
+    }
     val calendar = controller.calendar
 
     Column(modifier = Modifier.fillMaxSize()) {

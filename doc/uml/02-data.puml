@@ -40,6 +40,8 @@ package "domain.repository" {
     suspend getCampsitesByOwner(ownerId: String): List<Campsite>
     suspend getAllCampsites(): List<Campsite>
     suspend getAvailability(campsiteId: String): AvailabilityCalendar
+    observeAvailability(campsiteId: String): Flow<AvailabilityCalendar>
+    suspend saveOpenNights(campsiteId: String, opened: Set<String>, closed: Set<String>): AvailabilityCalendar
     suspend saveAvailability(calendar: AvailabilityCalendar)
     suspend clearImageIfMatches(campsiteId: String, imageId: String)
   }

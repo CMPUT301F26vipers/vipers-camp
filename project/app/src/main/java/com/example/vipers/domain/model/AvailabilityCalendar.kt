@@ -45,6 +45,10 @@ data class AvailabilityCalendar(
     /** True if [night] is open and nobody has reserved it, so a winner could still book it. */
     fun isFree(night: String): Boolean = isOpen(night) && !isHeld(night)
 
+    /** Applies owner edits while keeping all currently booked nights open. */
+    fun withOpenNightEdits(opened: Set<String>, closed: Set<String>): AvailabilityCalendar =
+        copy(openNights = (openNights.toSet() - closed + opened + heldNights).sorted())
+
     /** True if [night] is before [today], so it can't be changed any more. */
     fun isPast(night: String, today: LocalDate): Boolean = LocalDate.parse(night).isBefore(today)
 

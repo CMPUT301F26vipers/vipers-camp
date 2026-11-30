@@ -10,6 +10,7 @@ package com.example.vipers.domain.repository
 
 import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.model.Campsite
+import kotlinx.coroutines.flow.Flow
 
 /** Saves and loads [Campsite]s. */
 interface CampsiteRepository {
@@ -62,6 +63,16 @@ interface CampsiteRepository {
 
     /** Loads the open and booked nights of [campsiteId], or an empty calendar if none are set. */
     suspend fun getAvailability(campsiteId: String): AvailabilityCalendar
+
+    /** Emits the current availability for [campsiteId] and changes while collected. */
+    fun observeAvailability(campsiteId: String): Flow<AvailabilityCalendar>
+
+    /** Applies owner edits to the latest calendar atomically, preserving all booking holds. */
+    suspend fun saveOpenNights(
+        campsiteId: String,
+        opened: Set<String>,
+        closed: Set<String>,
+    ): AvailabilityCalendar
 
     /** Saves [calendar] for its campsite, replacing the old one. */
     suspend fun saveAvailability(calendar: AvailabilityCalendar)

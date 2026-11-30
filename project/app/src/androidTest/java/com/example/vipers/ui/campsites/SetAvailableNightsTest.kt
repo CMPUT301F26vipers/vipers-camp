@@ -32,13 +32,19 @@ import com.example.vipers.data.fake.FakeProfileRepository
 import com.example.vipers.data.fake.FakeReservationRepository
 import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.model.Campsite
+import com.example.vipers.domain.model.EntryStatus
+import com.example.vipers.domain.model.Lottery
+import com.example.vipers.domain.model.LotteryEntry
 import com.example.vipers.domain.model.Region
+import com.example.vipers.domain.model.ReservationStatus
 import com.example.vipers.domain.model.UserProfile
+import com.example.vipers.domain.repository.ReserveResult
 import com.example.vipers.ui.navigation.AppNavigation
 import com.example.vipers.ui.navigation.Routes
 import com.example.vipers.ui.theme.VipersTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.time.LocalDate
@@ -180,6 +186,59 @@ class SetAvailableNightsTest {
         tapNight(night(12))
         assertNight(night(12), "Booked")
         assertMessage("This night is booked. Reject the reservation first to close it.")
+    }
+
+    @Test
+    fun openCalendarShowsBookingsAndReleasesWithoutLosingTheMonthOrDraft() {
+        val cancelledNight = night(10)
+        val rejectedNight = night(11)
+        val draftNight = night(12)
+        val offered = listOf(cancelledNight, rejectedNight)
+        val campsites = openScreen(AvailabilityCalendar("hinton", openNights = offered))
+        val lottery = Lottery(
+            id = "lottery", campsiteIds = listOf("hinton"), nightsOffered = offered,
+            bookingStart = 1_000, bookingEnd = 5_000, drawnAt = 900,
+        )
+        val entries = listOf("sam", "jo").map { user ->
+            LotteryEntry(
+                id = LotteryEntry.idFor(lottery.id, user), lotteryId = lottery.id,
+                userId = user, status = EntryStatus.WON,
+            )
+        }
+        val reservations = FakeReservationRepository(
+            campsiteRepository = campsites,
+            lotteryRepository = FakeLotteryRepository(listOf(lottery), entries),
+        )
+        showNextMonth()
+        tapNight(cancelledNight)
+        tapNight(draftNight)
+        assertNight(cancelledNight, "Closed")
+
+        val (cancelled, rejected) = runBlocking {
+            entries.zip(offered).map { (entry, date) ->
+                val result = reservations.createReservation(
+                    lottery.id, "hinton", entry.userId, listOf(date), groupSize = 1,
+                    rulesAcceptedAt = 1_900, now = 2_000,
+                ) as ReserveResult.Success
+                result.reservation.id
+            }
+        }
+        assertNight(cancelledNight, "Booked")
+        assertNight(rejectedNight, "Booked")
+        assertNight(draftNight, "Available")
+
+        assertTrue(runBlocking {
+            reservations.changeStatus(cancelled, ReservationStatus.CANCELLED, now = 3_000)
+        })
+        assertNight(cancelledNight, "Closed")
+        assertNight(rejectedNight, "Booked")
+
+        assertTrue(runBlocking { reservations.rejectTransaction(rejected, "Flooding", now = 4_000) })
+        assertNight(cancelledNight, "Closed")
+        assertNight(rejectedNight, "Available")
+        assertNight(draftNight, "Available")
+        tapNight(rejectedNight)
+        assertNight(rejectedNight, "Closed")
     }
 
     @Test

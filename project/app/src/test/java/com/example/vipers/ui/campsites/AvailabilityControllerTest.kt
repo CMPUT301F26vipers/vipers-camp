@@ -9,8 +9,12 @@ package com.example.vipers.ui.campsites
 import com.example.vipers.data.fake.FakeCampsiteRepository
 import com.example.vipers.domain.model.AvailabilityCalendar
 import com.example.vipers.domain.repository.CampsiteRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -36,9 +40,12 @@ class AvailabilityControllerTest {
 
     private fun loadedController(
         repository: CampsiteRepository = repositoryWith(saved),
+        campsiteId: String = "hinton",
     ): AvailabilityController = runBlocking {
-        val controller = AvailabilityController(repository, "hinton")
-        controller.fetchData(today)
+        val controller = AvailabilityController(repository, campsiteId)
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.watchAvailability(today)
+        }.cancelAndJoin()
         controller
     }
 
@@ -47,7 +54,7 @@ class AvailabilityControllerTest {
     }
 
     @Test
-    fun fetchData_loadsTheCalendarAndShowsThisMonth() {
+    fun watchAvailability_loadsTheCalendarAndShowsThisMonth() {
         val controller = loadedController()
         assertEquals(saved, controller.calendar)
         assertEquals(YearMonth.of(2027, 4), controller.month)
@@ -56,11 +63,111 @@ class AvailabilityControllerTest {
     }
 
     @Test
-    fun fetchData_givesAnEmptyCalendarForANewCampsite() {
-        val controller = runBlocking {
-            AvailabilityController(FakeCampsiteRepository(), "new").also { it.fetchData(today) }
-        }
+    fun watchAvailability_givesAnEmptyCalendarForANewCampsite() {
+        val controller = loadedController(FakeCampsiteRepository(), "new")
         assertEquals(emptyList<String>(), controller.calendar?.openNights)
+    }
+
+    @Test
+    fun watchAvailability_keepsAnUnsavedClosureAfterABookingIsReleased() = runBlocking {
+        val repository = repositoryWith(saved)
+        val controller = AvailabilityController(repository, "hinton")
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.watchAvailability(today)
+        }
+        val newBooking = "2027-05-02"
+        val draftNight = "2027-05-08"
+        controller.showNextMonth()
+        controller.onNightTap(newBooking, today)
+        controller.onNightTap(draftNight, today)
+
+        repository.saveAvailability(saved.copy(heldNights = saved.heldNights + newBooking))
+        yield()
+        assertTrue(controller.calendar!!.isHeld(newBooking))
+        assertTrue(controller.calendar!!.isOpen(newBooking))
+
+        repository.saveAvailability(saved)
+        yield()
+        assertFalse(controller.calendar!!.isHeld(newBooking))
+        assertFalse(controller.calendar!!.isOpen(newBooking))
+        assertTrue(controller.calendar!!.isOpen(draftNight))
+        assertEquals(YearMonth.of(2027, 5), controller.month)
+        assertTrue(repository.getAvailability("hinton").isOpen(newBooking))
+        watch.cancelAndJoin()
+    }
+
+    @Test
+    fun watchAvailability_offlineRefreshKeepsTheDraftVisible() = runBlocking {
+        val backing = repositoryWith(saved)
+        var offline = false
+        val repository = object : CampsiteRepository by backing {
+            override fun observeAvailability(campsiteId: String): Flow<AvailabilityCalendar> =
+                if (offline) flow { throw IllegalStateException("offline") }
+                else backing.observeAvailability(campsiteId)
+        }
+        val controller = loadedController(repository)
+        controller.onNightTap("2027-05-08", today)
+        val draft = controller.calendar
+        offline = true
+
+        controller.watchAvailability(today)
+
+        assertEquals(draft, controller.calendar)
+        assertNull(controller.error)
+        assertFalse(controller.loading)
+    }
+
+    @Test
+    fun watchAvailability_resubscribingReadsTheLatestCalendarAndKeepsTheDraft() = runBlocking {
+        val repository = repositoryWith(saved)
+        val controller = loadedController(repository)
+        controller.onNightTap("2027-05-02", today)
+        repository.saveAvailability(saved.copy(heldNights = emptyList()))
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.watchAvailability(today)
+        }
+
+        assertFalse(controller.calendar!!.isHeld("2027-05-01"))
+        assertTrue(controller.calendar!!.isFree("2027-05-01"))
+        assertFalse(controller.calendar!!.isOpen("2027-05-02"))
+        watch.cancelAndJoin()
+    }
+
+    @Test
+    fun saveCalendar_doesNotOverwriteANewerLiveSnapshot() = runBlocking {
+        val backing = repositoryWith(saved)
+        val writeStarted = CompletableDeferred<Unit>()
+        val finishWrite = CompletableDeferred<Unit>()
+        val repository = object : CampsiteRepository by backing {
+            override suspend fun saveOpenNights(
+                campsiteId: String,
+                opened: Set<String>,
+                closed: Set<String>,
+            ): AvailabilityCalendar {
+                val committed = backing.saveOpenNights(campsiteId, opened, closed)
+                writeStarted.complete(Unit)
+                finishWrite.await()
+                return committed
+            }
+        }
+        val controller = AvailabilityController(repository, "hinton")
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.watchAvailability(today)
+        }
+        controller.onNightTap("2027-05-08", today)
+        val saving = launch { controller.saveCalendar() }
+        writeStarted.await()
+
+        val latest = backing.getAvailability("hinton").copy(heldNights = emptyList())
+        backing.saveAvailability(latest)
+        yield()
+        assertFalse(controller.calendar!!.isHeld("2027-05-01"))
+        finishWrite.complete(Unit)
+        saving.join()
+
+        assertEquals(latest, controller.calendar)
+        assertFalse(controller.saving)
+        watch.cancelAndJoin()
     }
 
     @Test
@@ -198,8 +305,11 @@ class AvailabilityControllerTest {
     fun saveCalendar_saysSoWhenSavingFails() = runBlocking {
         // a repository that can't save, like Firestore when the phone goes offline
         val failing = object : CampsiteRepository by repositoryWith(saved) {
-            override suspend fun saveAvailability(calendar: AvailabilityCalendar) =
-                throw Exception("offline")
+            override suspend fun saveOpenNights(
+                campsiteId: String,
+                opened: Set<String>,
+                closed: Set<String>,
+            ): AvailabilityCalendar = throw Exception("offline")
         }
         val controller = loadedController(failing)
         controller.saveCalendar()
@@ -208,26 +318,26 @@ class AvailabilityControllerTest {
     }
 
     @Test
-    fun fetchData_setsErrorWhenTheRepositoryFails() = runBlocking {
+    fun watchAvailability_setsErrorWhenTheRepositoryFails() = runBlocking {
         val failing = object : CampsiteRepository by FakeCampsiteRepository() {
-            override suspend fun getAvailability(campsiteId: String): AvailabilityCalendar =
-                throw Exception("offline")
+            override fun observeAvailability(campsiteId: String): Flow<AvailabilityCalendar> =
+                flow { throw Exception("offline") }
         }
         val controller = AvailabilityController(failing, "hinton")
-        controller.fetchData(today)
+        controller.watchAvailability(today)
         assertEquals("Unable to load availability.", controller.error)
         assertFalse(controller.loading)
     }
 
     @Test
-    fun fetchData_doesNotSetErrorWhenCancelled() = runBlocking {
+    fun watchAvailability_doesNotSetErrorWhenCancelled() = runBlocking {
         // a repository that never answers, so the load is still running when it's cancelled
         val slow = object : CampsiteRepository by FakeCampsiteRepository() {
-            override suspend fun getAvailability(campsiteId: String): AvailabilityCalendar =
-                awaitCancellation()
+            override fun observeAvailability(campsiteId: String): Flow<AvailabilityCalendar> =
+                flow { awaitCancellation() }
         }
         val controller = AvailabilityController(slow, "hinton")
-        val load = launch { controller.fetchData(today) }
+        val load = launch { controller.watchAvailability(today) }
         yield() // let the load start
         load.cancelAndJoin()
         assertNull(controller.error)
