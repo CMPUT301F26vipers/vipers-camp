@@ -73,8 +73,7 @@ class RemoveCampsiteRatingTest {
         campsiteId = sampleCampsite.id,
         userId = spamUserId,
         stars = 1,
-        reviewText = "Policy violating spam rating",
-        createdAt = 1000L,
+        removed = false,
     )
 
     private val validRating = Rating(
@@ -82,8 +81,7 @@ class RemoveCampsiteRatingTest {
         campsiteId = sampleCampsite.id,
         userId = normalUserId,
         stars = 5,
-        reviewText = "Amazing campsite!",
-        createdAt = 2000L,
+        removed = false,
     )
 
     private val profiles = listOf(
@@ -116,7 +114,7 @@ class RemoveCampsiteRatingTest {
     fun ac1_adminSeesRatingsWithRemoveButton_andConfirmsRemoval() {
         val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
         val ratingRepo = FakeRatingRepository(
-            campsiteRepo = campsiteRepo,
+            campsiteRepository = campsiteRepo,
             initial = listOf(spamRating, validRating),
         )
         val profileRepo = FakeProfileRepository(profiles)
@@ -135,6 +133,7 @@ class RemoveCampsiteRatingTest {
             VipersTheme {
                 CampsiteDetailsScreen(
                     campsiteId = sampleCampsite.id,
+                    onBack = {},
                     isAdmin = true,
                     controller = controller,
                 )
@@ -189,7 +188,7 @@ class RemoveCampsiteRatingTest {
     fun ac1_adminCancelsRemoval_ratingRemains() {
         val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
         val ratingRepo = FakeRatingRepository(
-            campsiteRepo = campsiteRepo,
+            campsiteRepository = campsiteRepo,
             initial = listOf(spamRating),
         )
         val profileRepo = FakeProfileRepository(profiles)
@@ -208,6 +207,7 @@ class RemoveCampsiteRatingTest {
             VipersTheme {
                 CampsiteDetailsScreen(
                     campsiteId = sampleCampsite.id,
+                    onBack = {},
                     isAdmin = true,
                     controller = controller,
                 )
@@ -243,7 +243,7 @@ class RemoveCampsiteRatingTest {
     fun ac3_nonAdminDoesNotSeeRemoveActions() {
         val campsiteRepo = FakeCampsiteRepository(listOf(sampleCampsite))
         val ratingRepo = FakeRatingRepository(
-            campsiteRepo = campsiteRepo,
+            campsiteRepository = campsiteRepo,
             initial = listOf(spamRating),
         )
         val profileRepo = FakeProfileRepository(profiles)
@@ -262,6 +262,7 @@ class RemoveCampsiteRatingTest {
             VipersTheme {
                 CampsiteDetailsScreen(
                     campsiteId = sampleCampsite.id,
+                    onBack = {},
                     isAdmin = false,
                     controller = controller,
                 )
