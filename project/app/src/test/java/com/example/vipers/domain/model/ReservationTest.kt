@@ -345,6 +345,7 @@ class ReservationTest {
         )
         assertFalse(cancelled.canRateCampsite("campsite-1", afterCheckOut))
         assertFalse(rejected.canRateCampsite("campsite-1", afterCheckOut))
+    }
 
     @Test
     fun statusNotice_forCancelledReservation_createsCancellationNotification() {
