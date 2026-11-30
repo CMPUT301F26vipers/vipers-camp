@@ -1,23 +1,24 @@
 /*
  * ReservationTest.kt
- * Unit tests for the Active / Past rule on reservations, for the completed-stay rule the owner's
- * Past tab uses (US 02.07.02), for which ones go in the owner's Cancelled tab and the label each
- * one shows there (US 02.07.03), for which ones can be cancelled (US 01.07.01), and for which ones
+ * Unit tests for the Active / Past rule on reservations (US 01.06.01, US 01.06.02), for the
+ * completed-stay rule the owner's Past tab uses (US 02.07.02), for which ones go in the owner's
+ * Cancelled tab and the label each one shows there (US 02.07.03), for which ones can be cancelled
+ * (US 01.07.01), for cancellation confirmation and notification (US 01.07.02), and for which ones
  * can be rejected and with what reason (US 02.08.01).
  * Known issues: none.
  */
 package com.example.vipers.domain.model
 
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Test
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Locale
+import org.junit.Test
 
 class ReservationTest {
 
@@ -94,6 +95,25 @@ class ReservationTest {
     }
 
     @Test
+    fun isPast_whenCompletedAfterCheckOut() {
+        val afterCheckOut = LocalDate.parse("2027-05-11")
+        assertTrue(mayEightToTen.isPast(afterCheckOut))
+    }
+
+    @Test
+    fun isPast_whenCancelledOrRejectedRegardlessOfDates() {
+        val beforeCheckIn = LocalDate.parse("2027-05-01")
+        assertTrue(mayEightToTen.copy(status = ReservationStatus.CANCELLED).isPast(beforeCheckIn))
+        assertTrue(mayEightToTen.copy(status = ReservationStatus.REJECTED).isPast(beforeCheckIn))
+    }
+
+    @Test
+    fun isNotPast_whenConfirmedAndNotCompleted() {
+        assertFalse(mayEightToTen.isPast(today))
+        assertFalse(mayEightToTen.isPast(LocalDate.parse("2027-05-10")))
+    }
+
+    @Test
     fun isNotCompleted_onCheckOutDay() {
         assertFalse(mayEightToTen.isCompleted(LocalDate.parse("2027-05-10")))
     }
@@ -107,8 +127,10 @@ class ReservationTest {
     @Test
     fun isNotCompleted_whenCancelledOrRejected() {
         val afterCheckOut = LocalDate.parse("2027-05-11")
-        assertFalse(mayEightToTen.copy(status = ReservationStatus.CANCELLED).isCompleted(afterCheckOut))
-        assertFalse(mayEightToTen.copy(status = ReservationStatus.REJECTED).isCompleted(afterCheckOut))
+        val cancelled = mayEightToTen.copy(status = ReservationStatus.CANCELLED)
+        val rejected = mayEightToTen.copy(status = ReservationStatus.REJECTED)
+        assertFalse(cancelled.isCompleted(afterCheckOut))
+        assertFalse(rejected.isCompleted(afterCheckOut))
     }
 
     @Test
@@ -287,5 +309,29 @@ class ReservationTest {
     @Test
     fun nights_runFromCheckInToTheNightBeforeCheckOut() {
         assertEquals(listOf("2027-05-08", "2027-05-09"), mayEightToTen.nights())
+    }
+
+    @Test
+    fun statusNotice_forCancelledReservation_createsCancellationNotification() {
+        val cancelled = mayEightToTen.copy(
+            id = "res-101",
+            userId = "sam",
+            campsiteId = "site-bow",
+            campsiteName = "Bow River Sites",
+            checkIn = "2027-05-08",
+            checkOut = "2027-05-10",
+            status = ReservationStatus.CANCELLED,
+        )
+        val notice = cancelled.statusNotice(1_700_000_000_000L)
+
+        assertEquals("cancelled_res-101", notice.id)
+        assertEquals("sam", notice.recipientId)
+        assertEquals("system", notice.senderId)
+        assertEquals("site-bow", notice.campsiteId)
+        assertEquals("res-101", notice.reservationId)
+        assertEquals(NotificationType.RESERVATION_CANCELLED, notice.type)
+        assertEquals("Reservation cancelled", notice.title)
+        assertEquals("Bow River Sites: 2027-05-08 to 2027-05-10", notice.message)
+        assertEquals(1_700_000_000_000L, notice.createdAt)
     }
 }
