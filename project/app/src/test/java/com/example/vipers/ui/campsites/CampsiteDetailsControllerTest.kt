@@ -1,19 +1,25 @@
 /*
  * CampsiteDetailsControllerTest.kt
- * Unit tests for CampsiteDetailsController (US 01.01.05, US 01.01.06): loading a campsite for an entrant,
- * finding the lottery they can join, and checking waitlist membership and join eligibility.
+ * Unit tests for CampsiteDetailsController (US 01.01.05, US 01.01.06, US 03.09.01):
+ * loading a campsite for an entrant, finding the lottery they can join, waitlist
+ * eligibility, and admin rating removal.
  * Known issues: none.
  */
 package com.example.vipers.ui.campsites
 
 import com.example.vipers.data.fake.FakeCampsiteRepository
 import com.example.vipers.data.fake.FakeLotteryRepository
+import com.example.vipers.data.fake.FakeProfileRepository
+import com.example.vipers.data.fake.FakeRatingRepository
 import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.model.EntryStatus
 import com.example.vipers.domain.model.Lottery
 import com.example.vipers.domain.model.LotteryEntry
+import com.example.vipers.domain.model.Rating
 import com.example.vipers.domain.model.Region
+import com.example.vipers.domain.model.UserProfile
 import com.example.vipers.domain.repository.CampsiteRepository
+import com.example.vipers.domain.repository.RatingRepository
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -389,5 +395,93 @@ class CampsiteDetailsControllerTest {
         assertEquals("open", controller.activeLottery?.id)
         assertNull(controller.userEntry)
         assertTrue(controller.canJoin)
+    }
+
+    @Test
+    fun fetchData_loadsRatingsForCampsite() = runBlocking {
+        val r1 = Rating(id = "hinton_user1", campsiteId = "hinton", userId = "user1", stars = 4)
+        val r2 = Rating(id = "hinton_user2", campsiteId = "hinton", userId = "user2", stars = 5)
+        val ratingRepo = FakeRatingRepository(initial = listOf(r1, r2))
+        val profileRepo = FakeProfileRepository(
+            listOf(
+                UserProfile(id = "user1", name = "Alice"),
+                UserProfile(id = "user2", name = "Bob"),
+            )
+        )
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = ratingRepo,
+            profileRepository = profileRepo,
+        )
+
+        controller.fetchData(now)
+
+        assertEquals(2, controller.ratings.size)
+        assertEquals("user1", controller.ratings[0].userId)
+        assertEquals("Alice", controller.ratings[0].authorName)
+        assertEquals(4, controller.ratings[0].stars)
+        assertEquals("user2", controller.ratings[1].userId)
+        assertEquals("Bob", controller.ratings[1].authorName)
+        assertEquals(5, controller.ratings[1].stars)
+    }
+
+    @Test
+    fun fetchRemoveRating_success_removesRatingAndUpdatesCampsiteStats() = runBlocking {
+        val campsiteWithRatings = hinton.copy(ratingSum = 9, ratingCount = 2)
+        val campsiteRepo = FakeCampsiteRepository(listOf(campsiteWithRatings))
+        val r1 = Rating(id = "hinton_user1", campsiteId = "hinton", userId = "user1", stars = 4)
+        val r2 = Rating(id = "hinton_user2", campsiteId = "hinton", userId = "user2", stars = 5)
+        val ratingRepo = FakeRatingRepository(
+            campsiteRepository = campsiteRepo,
+            initial = listOf(r1, r2),
+        )
+        val controller = CampsiteDetailsController(
+            campsiteRepository = campsiteRepo,
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = ratingRepo,
+        )
+
+        controller.fetchData(now)
+        assertEquals(2, controller.ratings.size)
+
+        val removed = controller.fetchRemoveRating("user1")
+        assertTrue(removed)
+        assertFalse(controller.isRemovingRating)
+        assertNull(controller.removeRatingError)
+
+        // Local ratings list is updated
+        assertEquals(1, controller.ratings.size)
+        assertEquals("user2", controller.ratings[0].userId)
+
+        // Campsite rating totals updated in transaction
+        assertEquals(5, controller.campsite?.ratingSum)
+        assertEquals(1, controller.campsite?.ratingCount)
+        assertEquals(5.0, controller.campsite?.averageRating() ?: 0.0, 0.001)
+    }
+
+    @Test
+    fun fetchRemoveRating_failure_setsError() = runBlocking {
+        val failingRatingRepo = object : RatingRepository by FakeRatingRepository() {
+            override suspend fun removeRating(campsiteId: String, userId: String): Boolean {
+                throw RuntimeException("Network failed")
+            }
+        }
+        val controller = CampsiteDetailsController(
+            campsiteRepository = FakeCampsiteRepository(listOf(hinton)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = "hinton",
+            ratingRepository = failingRatingRepo,
+        )
+
+        val success = controller.fetchRemoveRating("user1")
+        assertFalse(success)
+        assertFalse(controller.isRemovingRating)
+        assertEquals(
+            "Couldn't remove rating. Check your connection and try again.",
+            controller.removeRatingError,
+        )
     }
 }
