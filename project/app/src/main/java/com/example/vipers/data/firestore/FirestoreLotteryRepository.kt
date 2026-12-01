@@ -175,8 +175,15 @@ class FirestoreLotteryRepository(
             val lottery = snap.toLottery()
             if (callerId != null && !lottery.hasCreatorAccess(callerId)) return@runTransaction false
             if (!lottery.canOwnerDraw(now)) return@runTransaction false
+            val updates = mutableMapOf<String, Any>()
             if (now < lottery.registrationEnd) {
-                tx.update(lotteryDoc, "registrationEnd", now)
+                updates["registrationEnd"] = now
+            }
+            if (now < lottery.bookingStart && now < lottery.bookingEnd) {
+                updates["bookingStart"] = now
+            }
+            if (updates.isNotEmpty()) {
+                tx.update(lotteryDoc, updates)
             }
             true
         }.await()

@@ -26,10 +26,12 @@ import java.time.YearMonth
 /**
  * Loads, changes and saves the availability of the campsite with [campsiteId].
  * Takes the [campsiteRepository] in its constructor so tests can pass a fake one.
+ * When [currentUserId] is provided, only the campsite's owner may view or edit its calendar.
  */
 class AvailabilityController(
     private val campsiteRepository: CampsiteRepository,
     private val campsiteId: String,
+    private val currentUserId: String? = null,
 ) : ViewModel() {
 
     /** The calendar with the owner's unsaved changes, or null until it loads. */
@@ -83,6 +85,15 @@ class AvailabilityController(
             error = null
         }
         try {
+            if (!currentUserId.isNullOrBlank()) {
+                val campsite = campsiteRepository.getCampsite(campsiteId)
+                if (campsite == null || campsite.removed || campsite.deleting || !campsite.isOwnedBy(currentUserId)) {
+                    calendar = null
+                    savedCalendar = null
+                    error = "You do not own this campsite."
+                    return
+                }
+            }
             campsiteRepository.observeAvailability(campsiteId).collect { latest ->
                 if (savedCalendar == null) month = YearMonth.from(today)
                 savedCalendar = latest
@@ -217,6 +228,13 @@ class AvailabilityController(
         if (saving || savedCalendar == null) return
         saving = true
         try {
+            if (!currentUserId.isNullOrBlank()) {
+                val campsite = campsiteRepository.getCampsite(campsiteId)
+                if (campsite == null || campsite.removed || campsite.deleting || !campsite.isOwnedBy(currentUserId)) {
+                    message = "You do not own this campsite."
+                    return
+                }
+            }
             val closed = draftEdits.filterValues { !it }.keys
             val saved = campsiteRepository.saveOpenNights(
                 campsiteId,
@@ -247,7 +265,11 @@ class AvailabilityController(
         fun factory(campsiteId: String) = viewModelFactory {
             initializer {
                 val app = this[APPLICATION_KEY] as CampApp
-                AvailabilityController(app.container.campsiteRepository, campsiteId)
+                AvailabilityController(
+                    campsiteRepository = app.container.campsiteRepository,
+                    campsiteId = campsiteId,
+                    currentUserId = app.container.deviceId,
+                )
             }
         }
     }

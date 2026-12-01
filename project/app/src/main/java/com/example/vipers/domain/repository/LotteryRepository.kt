@@ -109,10 +109,12 @@ interface LotteryRepository {
 
     /**
      * Closes registration for [lotteryId] at [now] so the creator can draw early (US 02.05.01b).
-     * In one transaction, moves registrationEnd to [now] if registration is still open, so nobody
-     * can join after this. When [callerId] is non-null, requires [callerId] to hold creator access
-     * ([Lottery.hasCreatorAccess]). Returns true if registration is closed afterwards, or false
-     * if the lottery is missing, unauthorized, or can't be drawn now (see [Lottery.canOwnerDraw]).
+     * In one transaction, moves registrationEnd to [now] if registration is still open (so nobody
+     * can join after this) and moves bookingStart to [now] if booking has not opened yet (so
+     * winners picked early can reserve or decline right away). When [callerId] is non-null,
+     * requires [callerId] to hold creator access ([Lottery.hasCreatorAccess]). Returns true if
+     * registration is closed afterwards, or false if the lottery is missing, unauthorized, or
+     * can't be drawn now (see [Lottery.canOwnerDraw]).
      */
     suspend fun closeRegistration(
         lotteryId: String,

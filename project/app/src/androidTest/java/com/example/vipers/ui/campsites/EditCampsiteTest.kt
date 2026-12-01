@@ -154,7 +154,7 @@ class EditCampsiteTest {
     }
 
     @Test
-    fun campsiteOwnedBySomeoneElseOpenedFromBrowseCampsitesHasNoEditButton() {
+    fun campsiteOwnedBySomeoneElseOpenedFromBrowseCampsitesOpensDetailsWithoutOwnerActions() {
         openApp(campsite = hinton.copy(ownerId = "owner-daniel"), isAdmin = true)
 
         composeRule.onNodeWithTag("tab_${Routes.ADMIN}").performClick()
@@ -162,9 +162,44 @@ class EditCampsiteTest {
         composeRule.onNode(hasText("Campsites") and hasText("Browse and remove")).performClick()
         composeRule.onNodeWithText("Hinton Ridge Campground").performClick()
 
+        composeRule.onNodeWithText("Campsite").assertIsDisplayed()
+        composeRule.onNodeWithText("Hinton Ridge Campground").assertIsDisplayed()
+        composeRule.onNodeWithTag("button_edit").assertDoesNotExist()
+        composeRule.onNodeWithTag("button_availability").assertDoesNotExist()
+        composeRule.onNodeWithTag("button_reservations").assertDoesNotExist()
+        composeRule.onNodeWithTag("button_create_lottery").assertDoesNotExist()
+    }
+
+    @Test
+    fun ownerCampsiteScreenForNonOwnerHidesAllOwnerActionButtons() {
+        val otherCampsite = hinton.copy(ownerId = "owner-daniel")
+        val controller = OwnerCampsiteController(
+            campsiteRepository = FakeCampsiteRepository(listOf(otherCampsite)),
+            lotteryRepository = FakeLotteryRepository(),
+            campsiteId = otherCampsite.id,
+            userId = "test-device",
+        )
+        composeRule.setContent {
+            VipersTheme {
+                OwnerCampsiteScreen(
+                    campsiteId = otherCampsite.id,
+                    onBack = {},
+                    onEdit = {},
+                    onOpenAvailability = {},
+                    onOpenReservations = {},
+                    onCreateLottery = {},
+                    onLotteryClick = {},
+                    controller = controller,
+                )
+            }
+        }
+
         composeRule.onNodeWithText("My Campsite").assertIsDisplayed()
         composeRule.onNodeWithText("Hinton Ridge Campground").assertIsDisplayed()
         composeRule.onNodeWithTag("button_qr_code").assertIsDisplayed()
         composeRule.onNodeWithTag("button_edit").assertDoesNotExist()
+        composeRule.onNodeWithTag("button_availability").assertDoesNotExist()
+        composeRule.onNodeWithTag("button_reservations").assertDoesNotExist()
+        composeRule.onNodeWithTag("button_create_lottery").assertDoesNotExist()
     }
 }

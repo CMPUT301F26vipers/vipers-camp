@@ -159,8 +159,8 @@ composite index.
 is true: registration has ended, `drawnAt` is `null`, not removed, and the booking period hasn't ended.
 Firestore is only asked for `drawnAt == null` and the dates are checked on the phone, so no composite
 index is needed. The creator's Draw now button can also draw while registration is open: it calls
-`closeRegistration(lotteryId, now, callerId)` first, which in one transaction verifies creator ownership and sets `registrationEnd` to `now`
-(only if `Lottery.canOwnerDraw(now)`), so nobody can join after the winners are picked. The draw
+`closeRegistration(lotteryId, now, callerId)` first, which in one transaction verifies creator ownership, sets `registrationEnd` to `now`
+(only if `Lottery.canOwnerDraw(now)`), so nobody can join after the winners are picked, and moves `bookingStart` to `now` if `now < bookingStart` and `now < bookingEnd`, so winners drawn early can reserve or decline right away. The draw
 transaction still refuses to draw twice, so several phones running the check at once is safe.
 
 ### `lotteryEntries`: `LotteryEntry` (`LotteryRepository`)

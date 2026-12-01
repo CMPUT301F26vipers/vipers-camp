@@ -171,9 +171,11 @@ fun OwnerCampsiteScreen(
                             Modifier.weight(1f),
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OwnerButton("Availability", "button_availability", onOpenAvailability, Modifier.weight(1f))
-                        OwnerButton("Reservations", "button_reservations", onOpenReservations, Modifier.weight(1f))
+                    if (controller.canEdit) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OwnerButton("Availability", "button_availability", onOpenAvailability, Modifier.weight(1f))
+                            OwnerButton("Reservations", "button_reservations", onOpenReservations, Modifier.weight(1f))
+                        }
                     }
 
                     SectionTitle("Lotteries")
@@ -196,17 +198,19 @@ fun OwnerCampsiteScreen(
                     CampsiteDetails(campsite)
                 }
 
-                Button(
-                    onClick = onCreateLottery,
-                    shape = ButtonShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(16.dp)
-                        .height(ButtonHeight)
-                        .testTag("button_create_lottery"),
-                ) {
-                    Text("Create Lottery", fontWeight = FontWeight.SemiBold)
+                if (controller.canEdit) {
+                    Button(
+                        onClick = onCreateLottery,
+                        shape = ButtonShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(16.dp)
+                            .height(ButtonHeight)
+                            .testTag("button_create_lottery"),
+                    ) {
+                        Text("Create Lottery", fontWeight = FontWeight.SemiBold)
+                    }
                 }
 
                 if (showQrCode) {

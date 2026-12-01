@@ -82,8 +82,11 @@ class DrawNowTest {
         assertEquals(LotteryDrawResult.Success(winnerCount = 2, totalCount = 3), result)
         val drawn = lotteries.getLottery("may")!!
         assertEquals(1500L, drawn.registrationEnd)
+        assertEquals(1500L, drawn.bookingStart)
         assertNotNull(drawn.drawnAt)
-        assertEquals(2, lotteries.getEntries("may").count { it.status == EntryStatus.WON })
+        val winners = lotteries.getEntries("may").filter { it.status == EntryStatus.WON }
+        assertEquals(2, winners.size)
+        assertTrue(winners.all { it.canReserve(drawn, now = 1501) })
     }
 
     @Test
@@ -93,7 +96,21 @@ class DrawNowTest {
         val result = drawerFor(lotteries).drawNow("may", now = 2500)
 
         assertTrue(result is LotteryDrawResult.Success)
-        assertEquals(2000L, lotteries.getLottery("may")?.registrationEnd)
+        val drawn = lotteries.getLottery("may")!!
+        assertEquals(2000L, drawn.registrationEnd)
+        assertEquals(2500L, drawn.bookingStart)
+    }
+
+    @Test
+    fun drawNow_duringBookingWindow_keepsOriginalBookingStart() = runBlocking {
+        val lotteries = FakeLotteryRepository(listOf(may), entries)
+
+        val result = drawerFor(lotteries).drawNow("may", now = 3500)
+
+        assertTrue(result is LotteryDrawResult.Success)
+        val drawn = lotteries.getLottery("may")!!
+        assertEquals(2000L, drawn.registrationEnd)
+        assertEquals(3000L, drawn.bookingStart)
     }
 
     @Test

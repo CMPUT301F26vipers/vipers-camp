@@ -316,8 +316,14 @@ class FakeLotteryRepository(
         val lottery = lotteries[lotteryId] ?: return@withLock false
         if (callerId != null && !lottery.hasCreatorAccess(callerId)) return@withLock false
         if (!lottery.canOwnerDraw(now)) return@withLock false
-        if (now < lottery.registrationEnd) {
-            lotteries[lotteryId] = lottery.copy(registrationEnd = now)
+        val newRegEnd = if (now < lottery.registrationEnd) now else lottery.registrationEnd
+        val newBookingStart =
+            if (now < lottery.bookingStart && now < lottery.bookingEnd) now else lottery.bookingStart
+        if (newRegEnd != lottery.registrationEnd || newBookingStart != lottery.bookingStart) {
+            lotteries[lotteryId] = lottery.copy(
+                registrationEnd = newRegEnd,
+                bookingStart = newBookingStart,
+            )
             publishLotteries()
         }
         true
