@@ -379,7 +379,7 @@ fun AppNavigation(
                     BrowseCampsitesScreen(
                         onBack = { navController.popBackStack() },
                         onOpenCampsite = { campsiteId ->
-                            val route = Routes.OWNER_CAMPSITE.replace("{campsiteId}", campsiteId)
+                            val route = Routes.CAMPSITE_DETAILS.replace("{campsiteId}", campsiteId)
                             navController.navigate(route)
                         }
                     )

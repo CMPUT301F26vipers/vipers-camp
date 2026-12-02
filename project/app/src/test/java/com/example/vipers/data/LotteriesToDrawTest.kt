@@ -48,12 +48,25 @@ class LotteriesToDrawTest {
     }
 
     @Test
-    fun closeRegistration_whileOpen_movesTheEndToNow() = runBlocking {
+    fun closeRegistration_whileOpen_movesTheEndAndBookingStartToNow() = runBlocking {
         val repository = FakeLotteryRepository(listOf(may))
 
         assertTrue(repository.closeRegistration("may", now = 1500))
 
-        assertEquals(1500L, repository.getLottery("may")?.registrationEnd)
+        val updated = repository.getLottery("may")
+        assertEquals(1500L, updated?.registrationEnd)
+        assertEquals(1500L, updated?.bookingStart)
+    }
+
+    @Test
+    fun closeRegistration_duringBookingWindow_keepsOriginalBookingStart() = runBlocking {
+        val repository = FakeLotteryRepository(listOf(may))
+
+        assertTrue(repository.closeRegistration("may", now = 3500))
+
+        val updated = repository.getLottery("may")
+        assertEquals(2000L, updated?.registrationEnd)
+        assertEquals(3000L, updated?.bookingStart)
     }
 
     @Test

@@ -8,6 +8,7 @@ package com.example.vipers.ui.campsites
 
 import com.example.vipers.data.fake.FakeCampsiteRepository
 import com.example.vipers.domain.model.AvailabilityCalendar
+import com.example.vipers.domain.model.Campsite
 import com.example.vipers.domain.repository.CampsiteRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -342,5 +343,51 @@ class AvailabilityControllerTest {
         load.cancelAndJoin()
         assertNull(controller.error)
         assertFalse(controller.loading)
+    }
+
+    @Test
+    fun watchAvailability_rejectsNonOwner() = runBlocking {
+        val repository = FakeCampsiteRepository(
+            listOf(Campsite(id = "hinton", ownerId = "owner-priya", name = "Hinton Ridge")),
+        ).also { it.saveAvailability(saved) }
+        val controller = AvailabilityController(repository, "hinton", currentUserId = "other-user")
+
+        controller.watchAvailability(today)
+
+        assertNull(controller.calendar)
+        assertEquals("You do not own this campsite.", controller.error)
+        assertFalse(controller.loading)
+    }
+
+    @Test
+    fun watchAvailability_rejectsRemovedCampsite() = runBlocking {
+        val repository = FakeCampsiteRepository(
+            listOf(Campsite(id = "hinton", ownerId = "owner-priya", name = "Hinton Ridge", removed = true)),
+        ).also { it.saveAvailability(saved) }
+        val controller = AvailabilityController(repository, "hinton", currentUserId = "owner-priya")
+
+        controller.watchAvailability(today)
+
+        assertNull(controller.calendar)
+        assertEquals("You do not own this campsite.", controller.error)
+        assertFalse(controller.loading)
+    }
+
+    @Test
+    fun saveCalendar_refusesWhenCampsiteWasRemovedAfterLoad() = runBlocking {
+        val repository = FakeCampsiteRepository(
+            listOf(Campsite(id = "hinton", ownerId = "owner-priya", name = "Hinton Ridge")),
+        ).also { it.saveAvailability(saved) }
+        val controller = AvailabilityController(repository, "hinton", currentUserId = "owner-priya")
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.watchAvailability(today)
+        }.cancelAndJoin()
+        controller.onNightTap("2027-05-08", today)
+        repository.removeCampsite("hinton")
+
+        controller.saveCalendar()
+
+        assertEquals("You do not own this campsite.", controller.message)
+        assertFalse(repository.getAvailability("hinton").isOpen("2027-05-08"))
     }
 }

@@ -220,7 +220,7 @@ class NavigationTest {
         assertShown("All Campsites")
 
         composeRule.onNodeWithText("Lakeside Camp").performClick()
-        assertShown("My Campsite")
+        assertShown("Campsite")
         assertShown("Lakeside Camp")
 
         composeRule.onNodeWithContentDescription("Back").performClick()
